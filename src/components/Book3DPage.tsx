@@ -10,7 +10,7 @@ import {
   Sun,
   X,
 } from 'lucide-react';
-import { apiUrl } from '../lib/apiBase';
+import { loadLocalBook } from '../lib/bookLoader';
 import type { BookResponse } from '../types';
 import { PageHeader } from './PageHeader';
 
@@ -53,32 +53,16 @@ export function Book3DPage({ token, onBack }: Book3DPageProps) {
   const [touchStartX, setTouchStartX] = useState<number | null>(null);
 
   useEffect(() => {
-    let active = true;
-    setLoading(true);
-    setError('');
-    fetch(apiUrl('/api/book'), {
-      headers: { Authorization: `Bearer ${token}` },
-    })
-      .then(async (res) => {
-        const data = await res.json();
-        if (!res.ok) throw new Error(data?.error || 'Buku belum bisa dibuka.');
-        return data as BookResponse;
-      })
-      .then((data) => {
-        if (!active) return;
-        setBook(data);
-        setPageIndex((curr) => Math.min(curr, data.totalPages));
-      })
-      .catch((err: unknown) => {
-        if (!active) return;
-        setError(err instanceof Error ? err.message : 'Gagal memuat buku.');
-      })
-      .finally(() => {
-        if (active) setLoading(false);
-      });
-    return () => {
-      active = false;
-    };
+    try {
+      const data = loadLocalBook();
+      setBook(data);
+      setPageIndex((curr) => Math.min(curr, data.totalPages));
+      setError('');
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Gagal memuat buku.');
+    } finally {
+      setLoading(false);
+    }
   }, [token]);
 
   useEffect(() => {

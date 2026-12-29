@@ -21,7 +21,12 @@ import {
 } from 'lucide-react';
 import { SITE_CONFIG, THEMES } from '@/config.js';
 import type { AppSection, GalleryItem, MusicTrack, ThemeConfig } from './types';
-import { apiUrl, resolveMediaUrl } from './lib/apiBase';
+import {
+  createLocalSessionToken,
+  updateGatePassword,
+  verifyGatePassword,
+} from './lib/localAuth';
+import { loadLocalMedia } from './lib/localMediaStore';
 import { GateScreen } from './components/GateScreen';
 import { AnimeCompanion4D } from './components/AnimeCompanion4D';
 import { FloatingCodeUniverse3D } from './components/FloatingCodeUniverse3D';
@@ -100,7 +105,7 @@ export default function App() {
     loading: boolean;
     configured: boolean;
     envManaged: boolean;
-  }>({ loading: true, configured: true, envManaged: false });
+  }>({ loading: false, configured: true, envManaged: true });
 
   // Session token kept strictly in JS memory (never localStorage)
   const [token, setToken] = useState<string | null>(null);
@@ -145,23 +150,11 @@ export default function App() {
 
   const refreshMedia = useCallback(async () => {
     try {
-      const res = await fetch(apiUrl('/api/media'));
-      if (!res.ok) return;
-      const contentType = res.headers.get('content-type') || '';
-      if (!contentType.includes('application/json')) return;
-      const data = await res.json();
-      setExtraPhotos(
-        Array.isArray(data?.photos)
-          ? data.photos.map((p: GalleryItem) => ({ ...p, src: resolveMediaUrl(p.src) }))
-          : []
-      );
-      setExtraTracks(
-        Array.isArray(data?.tracks)
-          ? data.tracks.map((t: MusicTrack) => ({ ...t, file: resolveMediaUrl(t.file) }))
-          : []
-      );
+      const data = await loadLocalMedia();
+      setExtraPhotos(data.photos);
+      setExtraTracks(data.tracks);
     } catch {
-      // Abaikan jika offline atau mode statis
+      // Abaikan jika penyimpanan lokal belum siap
     }
   }, []);
 
@@ -213,54 +206,23 @@ export default function App() {
     }
   }, [openedReasons]);
 
-  // Check server auth configuration status on mount
-  useEffect(() => {
-    fetch(apiUrl('/api/auth/status'))
-      .then((r) => r.json())
-      .then((data) => {
-        setAuthStatus({
-          loading: false,
-          configured: Boolean(data?.configured),
-          envManaged: Boolean(data?.envManaged),
-        });
-      })
-      .catch(() => {
-        setAuthStatus({ loading: false, configured: true, envManaged: false });
-      });
-  }, []);
-
   const handleSetup = async (password: string) => {
-    const res = await fetch(apiUrl('/api/auth/setup'), {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ password }),
-    });
-    const data = await res.json();
-    if (!res.ok) throw new Error(data?.error || 'Gagal menyimpan password.');
-    setToken(data.token);
-    setAuthStatus((prev) => ({ ...prev, configured: true }));
+    await updateGatePassword(password);
+    setToken(createLocalSessionToken());
+    setAuthStatus({ loading: false, configured: true, envManaged: true });
     setStage('amplop');
   };
 
   const handleLogin = async (password: string) => {
-    const res = await fetch(apiUrl('/api/auth/login'), {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ password }),
-    });
-    const data = await res.json();
-    if (!res.ok) throw new Error(data?.error || 'Password belum cocok.');
-    setToken(data.token);
+    const matched = await verifyGatePassword(password);
+    if (!matched) {
+      throw new Error('Password belum cocok. Coba periksa lagi, ya.');
+    }
+    setToken(createLocalSessionToken());
     setStage('amplop');
   };
 
   const handleLogout = async () => {
-    if (token) {
-      await fetch(apiUrl('/api/auth/logout'), {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${token}` },
-      }).catch(() => {});
-    }
     setToken(null);
     setEnvelopeOpen(false);
     setSection('beranda');

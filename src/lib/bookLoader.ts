@@ -1,0 +1,211 @@
+import bookMarkdown from '../buku.md?raw';
+import type { BookPageData, BookResponse, TocEntryData } from '../types';
+
+const HEADING_REGEX =
+  /^(Tentang Amalia|Ditulis untuk Amalia, dari aku\.|\d+\.\s.+|Halaman untukmu|Bagian Dua:\s.+|Surat\s\d+\.\s.+|Halaman terakhir)$/;
+
+function countWords(text: string): number {
+  const trimmed = text.trim();
+  if (!trimmed) return 0;
+  return trimmed.split(/\s+/).length;
+}
+
+function splitSentences(text: string): string[] {
+  const matches = text.match(/[^.!?]+[.!?]+(?:\s+|$)|[^.!?]+$/g);
+  if (!matches) return [text];
+  return matches.map((s) => s.trim()).filter(Boolean);
+}
+
+let cachedBook: BookResponse | null = null;
+
+/**
+ * Memuat src/buku.md yang sudah dibundel di dalam aplikasi (offline / APK)
+ * dan membagi halaman secara persis sama dengan server/bookPagination.ts tanpa
+ * mengubah satu kata pun dari naskah asli.
+ */
+export function loadLocalBook(): BookResponse {
+  if (cachedBook) return cachedBook;
+
+  const raw = bookMarkdown || '';
+  const lines = raw
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter((l) => l.length > 0);
+
+  let title = 'Tentang Amalia';
+  let subtitle = 'Ditulis untuk Amalia, dari aku.';
+
+  interface Block {
+    text: string;
+    isHeading: boolean;
+    partLabel: string;
+    chapterTitle: string;
+  }
+
+  let currentPart = 'Bagian Satu';
+  let currentChapter = 'Tentang Amalia';
+  const blocks: Block[] = [];
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (i === 0 && line === 'Tentang Amalia') {
+      title = line;
+      continue;
+    }
+    if (i === 1 && line === 'Ditulis untuk Amalia, dari aku.') {
+      subtitle = line;
+      continue;
+    }
+
+    const isHeading = HEADING_REGEX.test(line);
+    if (isHeading) {
+      if (line.startsWith('Bagian Dua:') || line.startsWith('Surat ')) {
+        currentPart = 'Bagian Dua';
+        currentChapter = line;
+      } else if (line === 'Halaman terakhir') {
+        currentPart = 'Penutup';
+        currentChapter = line;
+      } else {
+        currentPart = 'Bagian Satu';
+        currentChapter = line;
+      }
+    }
+
+    blocks.push({
+      text: line,
+      isHeading,
+      partLabel: currentPart,
+      chapterTitle: currentChapter,
+    });
+  }
+
+  const MAX_WORDS_PER_PAGE = 42;
+  const MIN_WORDS_BREAK = 24;
+
+  const pages: BookPageData[] = [];
+  const toc: TocEntryData[] = [];
+
+  let currentParagraphs: string[] = [];
+  let currentWords = 0;
+  let pagePart = 'Bagian Satu';
+  let pageChapter = 'Tentang Amalia';
+  let pageIsStart = true;
+
+  const flushPage = () => {
+    if (currentParagraphs.length === 0) return;
+    pages.push({
+      pageNumber: pages.length + 1,
+      chapterTitle: pageChapter,
+      partLabel: pagePart,
+      isChapterStart: pageIsStart,
+      paragraphs: currentParagraphs,
+      wordCount: currentWords,
+    });
+    currentParagraphs = [];
+    currentWords = 0;
+    pageIsStart = false;
+  };
+
+  for (const block of blocks) {
+    if (block.isHeading) {
+      if (currentParagraphs.length > 0 && currentWords >= 12) {
+        flushPage();
+      }
+      pagePart = block.partLabel;
+      pageChapter = block.chapterTitle;
+      pageIsStart = true;
+      currentParagraphs.push(block.text);
+      currentWords += countWords(block.text);
+      toc.push({
+        title: block.text,
+        partLabel: block.partLabel,
+        pageNumber: pages.length + 1,
+      });
+      continue;
+    }
+
+    const blockWords = countWords(block.text);
+    if (currentWords + blockWords <= MAX_WORDS_PER_PAGE) {
+      currentParagraphs.push(block.text);
+      currentWords += blockWords;
+      continue;
+    }
+
+    const sentences = splitSentences(block.text);
+    let buffer: string[] = [];
+
+    const flushBufferIntoCurrent = () => {
+      if (buffer.length > 0) {
+        currentParagraphs.push(buffer.join(' '));
+        buffer = [];
+      }
+    };
+
+    for (const sentence of sentences) {
+      const sw = countWords(sentence);
+      if (currentWords > 0 && currentWords + sw > MAX_WORDS_PER_PAGE && currentWords >= MIN_WORDS_BREAK) {
+        flushBufferIntoCurrent();
+        flushPage();
+        pagePart = block.partLabel;
+        pageChapter = block.chapterTitle;
+      } else if (currentWords > 0 && currentWords + sw > MAX_WORDS_PER_PAGE + 10) {
+        flushBufferIntoCurrent();
+        flushPage();
+        pagePart = block.partLabel;
+        pageChapter = block.chapterTitle;
+      }
+      buffer.push(sentence);
+      currentWords += sw;
+    }
+    flushBufferIntoCurrent();
+  }
+
+  flushPage();
+
+  let guard = 0;
+  while (pages.length < 50 && guard < 200) {
+    guard++;
+    let longestIdx = -1;
+    let longestWords = 0;
+    for (let i = 0; i < pages.length; i++) {
+      if (pages[i].paragraphs.length >= 2 && pages[i].wordCount > longestWords) {
+        longestWords = pages[i].wordCount;
+        longestIdx = i;
+      }
+    }
+    if (longestIdx === -1) break;
+    const p = pages[longestIdx];
+    const splitAt = Math.ceil(p.paragraphs.length / 2);
+    const firstPart = p.paragraphs.slice(0, splitAt);
+    const secondPart = p.paragraphs.slice(splitAt);
+
+    pages.splice(
+      longestIdx,
+      1,
+      { ...p, paragraphs: firstPart, wordCount: countWords(firstPart.join(' ')) },
+      { ...p, isChapterStart: false, paragraphs: secondPart, wordCount: countWords(secondPart.join(' ')) }
+    );
+  }
+
+  const chapterFirstPage = new Map<string, number>();
+  pages.forEach((p, idx) => {
+    p.pageNumber = idx + 1;
+    if (!chapterFirstPage.has(p.chapterTitle) && p.paragraphs[0] === p.chapterTitle) {
+      chapterFirstPage.set(p.chapterTitle, p.pageNumber);
+    }
+  });
+  toc.forEach((entry) => {
+    const exact = chapterFirstPage.get(entry.title);
+    if (exact) entry.pageNumber = exact;
+  });
+
+  cachedBook = {
+    title,
+    subtitle,
+    totalPages: pages.length,
+    totalWords: countWords(raw),
+    pages,
+    toc,
+  };
+  return cachedBook;
+}

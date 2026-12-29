@@ -1,38 +1,43 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import {
+  AlertCircle,
   CheckCircle2,
   Cpu,
   Image as ImageIcon,
   KeyRound,
+  Link2,
   Lock,
   LogOut,
   Music,
   Plus,
+  RotateCcw,
   Shield,
   Smartphone,
   Trash2,
   Upload,
-  AlertCircle,
-  Link2,
 } from 'lucide-react';
 import type { GalleryItem, MusicTrack } from '../types';
-import { apiUrl, resolveMediaUrl } from '../lib/apiBase';
+import { getPreset, loadAISettings } from '../lib/directAi';
+import {
+  hasCustomAdminPassword,
+  hasCustomGatePassword,
+  resetPasswordsToDefault,
+  updateAdminPassword,
+  updateGatePassword,
+  verifyAdminPassword,
+} from '../lib/localAuth';
+import {
+  deleteLocalPhoto,
+  deleteLocalTrack,
+  loadLocalMedia,
+  saveLocalPhoto,
+  saveLocalTrack,
+} from '../lib/localMediaStore';
 import { PageHeader } from './PageHeader';
 
 interface AdminPanelPageProps {
   onBack: () => void;
   onMediaUpdated: () => void;
-}
-
-interface AdminStatus {
-  loading: boolean;
-  offlineStatic: boolean;
-  configured: boolean;
-  envManaged: boolean;
-  authenticated: boolean;
-  aiConfigured: boolean;
-  customPhotoCount: number;
-  customMusicCount: number;
 }
 
 type AdminTab = 'foto' | 'musik' | 'status';
@@ -49,22 +54,23 @@ function readFileAsDataUrl(file: File): Promise<string> {
   });
 }
 
-export function AdminPanelPage({ onBack, onMediaUpdated }: AdminPanelPageProps) {
-  // Token Admin hanya disimpan di memori JS (tidak pernah ke localStorage)
-  const [adminToken, setAdminToken] = useState<string | null>(null);
-  const [status, setStatus] = useState<AdminStatus>({
-    loading: true,
-    offlineStatic: false,
-    configured: true,
-    envManaged: false,
-    authenticated: false,
-    aiConfigured: false,
-    customPhotoCount: 0,
-    customMusicCount: 0,
-  });
+function isSafeMediaUrl(raw: string): boolean {
+  const s = raw.trim();
+  if (!s) return false;
+  if (s.startsWith('/uploads/') || s.startsWith('/music/') || s.startsWith('/src/assets/')) {
+    return !s.includes('..');
+  }
+  try {
+    const parsed = new URL(s);
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:';
+  } catch {
+    return false;
+  }
+}
 
+export function AdminPanelPage({ onBack, onMediaUpdated }: AdminPanelPageProps) {
+  const [authenticated, setAuthenticated] = useState(false);
   const [password, setPassword] = useState('');
-  const [confirmPassword, setConfirmPassword] = useState('');
   const [authBusy, setAuthBusy] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
 
@@ -91,89 +97,27 @@ export function AdminPanelPage({ onBack, onMediaUpdated }: AdminPanelPageProps) 
   const [musicFile, setMusicFile] = useState<File | null>(null);
   const [musicBusy, setMusicBusy] = useState(false);
 
-  const fetchStatus = useCallback(async (tokenOverride?: string | null) => {
-    const t = tokenOverride !== undefined ? tokenOverride : adminToken;
-    try {
-      const headers: Record<string, string> = {};
-      if (t) headers.Authorization = `Bearer ${t}`;
-      const res = await fetch(apiUrl('/api/admin/status'), { headers });
-      const contentType = res.headers.get('content-type') || '';
-      if (!res.ok || !contentType.includes('application/json')) {
-        setStatus((prev) => ({ ...prev, loading: false, offlineStatic: true }));
-        return;
-      }
-      const data = await res.json();
-      setStatus({
-        loading: false,
-        offlineStatic: false,
-        configured: Boolean(data?.configured),
-        envManaged: Boolean(data?.envManaged),
-        authenticated: Boolean(data?.authenticated),
-        aiConfigured: Boolean(data?.aiConfigured),
-        customPhotoCount: Number(data?.customPhotoCount) || 0,
-        customMusicCount: Number(data?.customMusicCount) || 0,
-      });
-    } catch {
-      setStatus((prev) => ({ ...prev, loading: false, offlineStatic: true }));
-    }
-  }, [adminToken]);
+  // Form Ganti Password Lokal
+  const [newGatePw, setNewGatePw] = useState('');
+  const [newAdminPw, setNewAdminPw] = useState('');
+  const [pwCustomGate, setPwCustomGate] = useState(() => hasCustomGatePassword());
+  const [pwCustomAdmin, setPwCustomAdmin] = useState(() => hasCustomAdminPassword());
+
+  const localAiSettings = loadAISettings();
 
   const fetchCustomMedia = useCallback(async () => {
     try {
-      const res = await fetch(apiUrl('/api/media'));
-      if (!res.ok) return;
-      const data = await res.json();
-      setPhotos(
-        Array.isArray(data?.photos)
-          ? data.photos.map((p: GalleryItem) => ({ ...p, src: resolveMediaUrl(p.src) }))
-          : []
-      );
-      setTracks(
-        Array.isArray(data?.tracks)
-          ? data.tracks.map((t: MusicTrack) => ({ ...t, file: resolveMediaUrl(t.file) }))
-          : []
-      );
+      const data = await loadLocalMedia();
+      setPhotos(data.photos);
+      setTracks(data.tracks);
     } catch {
-      // Abaikan jika server sedang offline
+      // Abaikan jika penyimpanan belum siap
     }
   }, []);
 
   useEffect(() => {
-    void fetchStatus();
     void fetchCustomMedia();
-  }, [fetchStatus, fetchCustomMedia]);
-
-  const handleAdminSetup = async (e: FormEvent) => {
-    e.preventDefault();
-    setAuthError(null);
-    if (password.trim().length < 4) {
-      setAuthError('Password Admin minimal 4 karakter.');
-      return;
-    }
-    if (password !== confirmPassword) {
-      setAuthError('Konfirmasi password belum cocok.');
-      return;
-    }
-    setAuthBusy(true);
-    try {
-      const res = await fetch(apiUrl('/api/admin/setup'), {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ password }),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data?.error || 'Gagal mengatur password Admin.');
-      setAdminToken(data.token);
-      setPassword('');
-      setConfirmPassword('');
-      await fetchStatus(data.token);
-      await fetchCustomMedia();
-    } catch (err) {
-      setAuthError(err instanceof Error ? err.message : 'Gagal mengatur password Admin.');
-    } finally {
-      setAuthBusy(false);
-    }
-  };
+  }, [fetchCustomMedia]);
 
   const handleAdminLogin = async (e: FormEvent) => {
     e.preventDefault();
@@ -184,39 +128,28 @@ export function AdminPanelPage({ onBack, onMediaUpdated }: AdminPanelPageProps) 
     }
     setAuthBusy(true);
     try {
-      const res = await fetch(apiUrl('/api/admin/login'), {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ password }),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data?.error || 'Password Admin belum cocok.');
-      setAdminToken(data.token);
+      const matched = await verifyAdminPassword(password);
+      if (!matched) {
+        setAuthError('Password Admin belum cocok.');
+        return;
+      }
+      setAuthenticated(true);
       setPassword('');
-      await fetchStatus(data.token);
       await fetchCustomMedia();
-    } catch (err) {
-      setAuthError(err instanceof Error ? err.message : 'Password Admin belum cocok.');
+    } catch {
+      setAuthError('Gagal memverifikasi password Admin.');
     } finally {
       setAuthBusy(false);
     }
   };
 
-  const handleAdminLogout = async () => {
-    if (adminToken) {
-      await fetch(apiUrl('/api/admin/logout'), {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${adminToken}` },
-      }).catch(() => {});
-    }
-    setAdminToken(null);
+  const handleAdminLogout = () => {
+    setAuthenticated(false);
     setFeedback(null);
-    await fetchStatus(null);
   };
 
   const handleAddPhoto = async (e: FormEvent) => {
     e.preventDefault();
-    if (!adminToken) return;
     setFeedback(null);
     if (!photoJudul.trim()) {
       setFeedback({ type: 'err', text: 'Judul foto wajib diisi.' });
@@ -225,43 +158,37 @@ export function AdminPanelPage({ onBack, onMediaUpdated }: AdminPanelPageProps) 
 
     setPhotoBusy(true);
     try {
-      let fileDataUrl = '';
+      let src = '';
       if (photoSource === 'file') {
         if (!photoFile) throw new Error('Pilih file gambar terlebih dahulu.');
         if (photoFile.size > 4 * 1024 * 1024) {
           throw new Error('Ukuran foto maksimal 4 MB.');
         }
-        fileDataUrl = await readFileAsDataUrl(photoFile);
-      } else if (!photoUrl.trim()) {
-        throw new Error('Masukkan URL gambar terlebih dahulu.');
+        src = await readFileAsDataUrl(photoFile);
+      } else {
+        if (!isSafeMediaUrl(photoUrl)) {
+          throw new Error('Masukkan URL gambar http:// atau https:// yang valid.');
+        }
+        src = photoUrl.trim();
       }
 
-      const res = await fetch(apiUrl('/api/admin/photos'), {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${adminToken}`,
-        },
-        body: JSON.stringify({
-          judul: photoJudul.trim(),
-          tanggal: photoTanggal.trim(),
-          tema: photoTema.trim() || 'Galaksi',
-          cerita: photoCerita.trim(),
-          url: photoSource === 'url' ? photoUrl.trim() : '',
-          fileDataUrl: photoSource === 'file' ? fileDataUrl : '',
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data?.error || 'Gagal menyimpan foto.');
+      const item: GalleryItem = {
+        id: `local-photo-${Date.now()}`,
+        judul: photoJudul.trim().slice(0, 80),
+        tanggal: photoTanggal.trim().slice(0, 40) || new Date().toLocaleDateString('id-ID'),
+        tema: photoTema.trim().slice(0, 40) || 'Galaksi',
+        cerita: photoCerita.trim().slice(0, 500) || 'Momen tersimpan dari halaman Admin.',
+        src,
+      };
+      await saveLocalPhoto(item);
 
       setPhotoJudul('');
       setPhotoTanggal('');
       setPhotoCerita('');
       setPhotoUrl('');
       setPhotoFile(null);
-      setFeedback({ type: 'ok', text: `Foto "${data.photo.judul}" berhasil ditambahkan ke Galeri 3D.` });
+      setFeedback({ type: 'ok', text: `Foto "${item.judul}" tersimpan di perangkat dan tampil di Galeri 3D.` });
       await fetchCustomMedia();
-      await fetchStatus();
       onMediaUpdated();
     } catch (err) {
       setFeedback({ type: 'err', text: err instanceof Error ? err.message : 'Gagal menyimpan foto.' });
@@ -271,18 +198,11 @@ export function AdminPanelPage({ onBack, onMediaUpdated }: AdminPanelPageProps) 
   };
 
   const handleDeletePhoto = async (id: string, judul: string) => {
-    if (!adminToken) return;
     setFeedback(null);
     try {
-      const res = await fetch(apiUrl(`/api/admin/photos/${encodeURIComponent(id)}`), {
-        method: 'DELETE',
-        headers: { Authorization: `Bearer ${adminToken}` },
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data?.error || 'Gagal menghapus foto.');
-      setFeedback({ type: 'ok', text: `Foto "${judul}" dihapus dari Galeri 3D.` });
+      await deleteLocalPhoto(id);
+      setFeedback({ type: 'ok', text: `Foto "${judul}" dihapus dari perangkat.` });
       await fetchCustomMedia();
-      await fetchStatus();
       onMediaUpdated();
     } catch (err) {
       setFeedback({ type: 'err', text: err instanceof Error ? err.message : 'Gagal menghapus foto.' });
@@ -291,7 +211,6 @@ export function AdminPanelPage({ onBack, onMediaUpdated }: AdminPanelPageProps) 
 
   const handleAddMusic = async (e: FormEvent) => {
     e.preventDefault();
-    if (!adminToken) return;
     setFeedback(null);
     if (!musicJudul.trim()) {
       setFeedback({ type: 'err', text: 'Judul lagu wajib diisi.' });
@@ -300,40 +219,34 @@ export function AdminPanelPage({ onBack, onMediaUpdated }: AdminPanelPageProps) 
 
     setMusicBusy(true);
     try {
-      let fileDataUrl = '';
+      let file = '';
       if (musicSource === 'file') {
         if (!musicFile) throw new Error('Pilih file audio (MP3/M4A/WAV/OGG) terlebih dahulu.');
         if (musicFile.size > 12 * 1024 * 1024) {
           throw new Error('Ukuran file audio maksimal 12 MB.');
         }
-        fileDataUrl = await readFileAsDataUrl(musicFile);
-      } else if (!musicUrl.trim()) {
-        throw new Error('Masukkan URL audio terlebih dahulu.');
+        file = await readFileAsDataUrl(musicFile);
+      } else {
+        if (!isSafeMediaUrl(musicUrl)) {
+          throw new Error('Masukkan URL audio http:// atau https:// yang valid.');
+        }
+        file = musicUrl.trim();
       }
 
-      const res = await fetch(apiUrl('/api/admin/music'), {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${adminToken}`,
-        },
-        body: JSON.stringify({
-          judul: musicJudul.trim(),
-          artis: musicArtis.trim() || 'Pilihan Felix',
-          url: musicSource === 'url' ? musicUrl.trim() : '',
-          fileDataUrl: musicSource === 'file' ? fileDataUrl : '',
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data?.error || 'Gagal menyimpan lagu.');
+      const track: MusicTrack = {
+        id: `local-track-${Date.now()}`,
+        judul: musicJudul.trim().slice(0, 80),
+        artis: musicArtis.trim().slice(0, 60) || 'Pilihan Felix',
+        file,
+      };
+      await saveLocalTrack(track);
 
       setMusicJudul('');
       setMusicArtis('');
       setMusicUrl('');
       setMusicFile(null);
-      setFeedback({ type: 'ok', text: `Lagu "${data.track.judul}" ditambahkan ke Ruang Musik.` });
+      setFeedback({ type: 'ok', text: `Lagu "${track.judul}" tersimpan di perangkat dan tampil di Ruang Musik.` });
       await fetchCustomMedia();
-      await fetchStatus();
       onMediaUpdated();
     } catch (err) {
       setFeedback({ type: 'err', text: err instanceof Error ? err.message : 'Gagal menyimpan lagu.' });
@@ -343,75 +256,74 @@ export function AdminPanelPage({ onBack, onMediaUpdated }: AdminPanelPageProps) 
   };
 
   const handleDeleteMusic = async (id: string, judul: string) => {
-    if (!adminToken) return;
     setFeedback(null);
     try {
-      const res = await fetch(apiUrl(`/api/admin/music/${encodeURIComponent(id)}`), {
-        method: 'DELETE',
-        headers: { Authorization: `Bearer ${adminToken}` },
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data?.error || 'Gagal menghapus lagu.');
+      await deleteLocalTrack(id);
       setFeedback({ type: 'ok', text: `Lagu "${judul}" dihapus dari Ruang Musik.` });
       await fetchCustomMedia();
-      await fetchStatus();
       onMediaUpdated();
     } catch (err) {
       setFeedback({ type: 'err', text: err instanceof Error ? err.message : 'Gagal menghapus lagu.' });
     }
   };
 
+  const handleUpdateGatePw = async (e: FormEvent) => {
+    e.preventDefault();
+    setFeedback(null);
+    try {
+      await updateGatePassword(newGatePw);
+      setNewGatePw('');
+      setPwCustomGate(true);
+      setFeedback({ type: 'ok', text: 'Password gerbang berhasil diganti di perangkat ini (disimpan sebagai hash SHA-256).' });
+    } catch (err) {
+      setFeedback({ type: 'err', text: err instanceof Error ? err.message : 'Gagal mengganti password gerbang.' });
+    }
+  };
+
+  const handleUpdateAdminPw = async (e: FormEvent) => {
+    e.preventDefault();
+    setFeedback(null);
+    try {
+      await updateAdminPassword(newAdminPw);
+      setNewAdminPw('');
+      setPwCustomAdmin(true);
+      setFeedback({ type: 'ok', text: 'Password Admin berhasil diganti di perangkat ini (disimpan sebagai hash SHA-256).' });
+    } catch (err) {
+      setFeedback({ type: 'err', text: err instanceof Error ? err.message : 'Gagal mengganti password Admin.' });
+    }
+  };
+
+  const handleResetPasswords = () => {
+    resetPasswordsToDefault();
+    setPwCustomGate(false);
+    setPwCustomAdmin(false);
+    setFeedback({ type: 'ok', text: 'Password gerbang & Admin dikembalikan ke bawaan aplikasi.' });
+  };
+
   return (
     <div className="relative z-10 max-w-3xl mx-auto px-4 sm:px-6 pt-5 pb-28 anim-rise">
       <PageHeader
         title="Halaman Admin"
-        subtitle="Kelola foto galeri, musik, serta cek status AI & build APK"
+        subtitle="Kelola foto, musik, password lokal & status AI (offline)"
         onBack={onBack}
       />
 
-      {status.loading && (
-        <div className="surface-panel rounded-2xl p-8 text-center text-sm" style={{ color: 'var(--theme-text-muted)' }}>
-          Memeriksa status Admin server...
-        </div>
-      )}
-
-      {!status.loading && status.offlineStatic && (
-        <div className="surface-solid rounded-2xl p-6 space-y-3 border border-amber-300/25">
-          <div className="flex items-center gap-2 text-amber-200 font-semibold text-sm">
-            <AlertCircle className="w-4 h-4 shrink-0" />
-            <span>Backend server tidak aktif (Mode Statis / GitHub Pages)</span>
-          </div>
-          <p className="text-xs leading-relaxed" style={{ color: 'var(--theme-text-muted)' }}>
-            Penambahan foto/musik lewat halaman Admin dan pembacaan status AI membutuhkan server Node.js/Express (<span className="font-mono">server.ts</span>). Saat dijalankan di GitHub Pages atau APK tanpa <span className="font-mono">server.url</span>, tambahkan foto & musik melalui <span className="font-mono">config.js</span> dan folder <span className="font-mono">public/music/</span> sebelum build ulang.
-          </p>
-        </div>
-      )}
-
-      {/* Login / Setup Screen */}
-      {!status.loading && !status.offlineStatic && !status.authenticated && (
+      {/* Offline Login Screen */}
+      {!authenticated && (
         <div className="surface-solid rounded-2xl p-6 sm:p-8 max-w-md mx-auto shadow-2xl space-y-5">
           <div className="flex items-center gap-3">
             <div className="w-11 h-11 rounded-xl flex items-center justify-center bg-white/10">
               <Shield className="w-5 h-5" style={{ color: 'var(--theme-accent)' }} />
             </div>
             <div>
-              <h2 className="font-display text-2xl font-semibold leading-tight">
-                {status.configured ? 'Masuk Admin' : 'Atur Password Admin'}
-              </h2>
+              <h2 className="font-display text-2xl font-semibold leading-tight">Masuk Admin</h2>
               <p className="text-xs" style={{ color: 'var(--theme-text-muted)' }}>
-                {status.configured
-                  ? status.envManaged
-                    ? 'Diverifikasi lewat ADMIN_PASSWORD di server'
-                    : 'Masukkan password Admin yang sudah diatur'
-                  : 'Password tidak disimpan langsung di kode program.'}
+                Diverifikasi langsung di perangkat (hash SHA-256, bisa offline)
               </p>
             </div>
           </div>
 
-          <form
-            onSubmit={status.configured ? handleAdminLogin : handleAdminSetup}
-            className="space-y-3.5"
-          >
+          <form onSubmit={handleAdminLogin} className="space-y-3.5">
             <div>
               <label htmlFor="admin-pw" className="block text-xs font-medium mb-1.5" style={{ color: 'var(--theme-text-muted)' }}>
                 Password Admin
@@ -423,29 +335,12 @@ export function AdminPanelPage({ onBack, onMediaUpdated }: AdminPanelPageProps) 
                   type="password"
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
-                  placeholder="Minimal 4 karakter"
+                  placeholder="Masukkan password Admin"
                   className="w-full min-h-[46px] pl-10 pr-4 rounded-xl bg-black/35 border border-white/15 text-sm outline-none focus:border-[var(--theme-accent)]"
-                  autoComplete={status.configured ? 'current-password' : 'new-password'}
+                  autoComplete="current-password"
                 />
               </div>
             </div>
-
-            {!status.configured && (
-              <div>
-                <label htmlFor="admin-pw-confirm" className="block text-xs font-medium mb-1.5" style={{ color: 'var(--theme-text-muted)' }}>
-                  Ulangi Password Admin
-                </label>
-                <input
-                  id="admin-pw-confirm"
-                  type="password"
-                  value={confirmPassword}
-                  onChange={(e) => setConfirmPassword(e.target.value)}
-                  placeholder="Ketik ulang password"
-                  className="w-full min-h-[46px] px-4 rounded-xl bg-black/35 border border-white/15 text-sm outline-none focus:border-[var(--theme-accent)]"
-                  autoComplete="new-password"
-                />
-              </div>
-            )}
 
             {authError && (
               <p className="text-xs text-rose-300 bg-rose-500/15 border border-rose-400/25 rounded-xl px-3.5 py-2.5">
@@ -459,41 +354,31 @@ export function AdminPanelPage({ onBack, onMediaUpdated }: AdminPanelPageProps) 
               className="w-full min-h-[46px] rounded-xl btn-accent text-sm font-semibold flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
             >
               <KeyRound className="w-4 h-4" />
-              <span>
-                {authBusy
-                  ? 'Memproses...'
-                  : status.configured
-                  ? 'Buka Panel Admin'
-                  : 'Simpan & Masuk Admin'}
-              </span>
+              <span>{authBusy ? 'Memeriksa...' : 'Buka Panel Admin'}</span>
             </button>
           </form>
-
-          <p className="text-[11px] leading-relaxed" style={{ color: 'var(--theme-text-muted)' }}>
-            Untuk produksi/hosting permanen, atur variabel <span className="font-mono">ADMIN_PASSWORD</span> pada panel Secrets / Environment Variables server agar tetap aktif setelah server restart.
-          </p>
         </div>
       )}
 
-      {/* Authenticated Admin Dashboard */}
-      {!status.loading && !status.offlineStatic && status.authenticated && (
+      {/* Authenticated Offline Admin Dashboard */}
+      {authenticated && (
         <div className="space-y-4">
-          {/* Top summary & logout */}
           <div className="surface-panel rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-3">
               <div className="w-10 h-10 rounded-xl bg-white/10 flex items-center justify-center">
                 <Shield className="w-5 h-5" style={{ color: 'var(--theme-accent)' }} />
               </div>
               <div>
-                <p className="text-sm font-semibold">Sesi Admin Aktif</p>
+                <p className="text-sm font-semibold">Sesi Admin Aktif (Lokal / Offline)</p>
                 <p className="text-[11px]" style={{ color: 'var(--theme-text-muted)' }}>
-                  {photos.length} foto tambahan · {tracks.length} lagu tambahan · AI {status.aiConfigured ? 'Aktif' : 'Nonaktif'}
+                  {photos.length} foto tambahan · {tracks.length} lagu tambahan · AI{' '}
+                  {localAiSettings ? getPreset(localAiSettings.provider).label : 'Belum diatur'}
                 </p>
               </div>
             </div>
             <button
               type="button"
-              onClick={() => void handleAdminLogout()}
+              onClick={handleAdminLogout}
               className="min-h-[38px] px-3.5 rounded-xl bg-white/10 hover:bg-white/18 text-xs font-medium flex items-center gap-1.5 cursor-pointer"
             >
               <LogOut className="w-3.5 h-3.5" />
@@ -501,12 +386,11 @@ export function AdminPanelPage({ onBack, onMediaUpdated }: AdminPanelPageProps) 
             </button>
           </div>
 
-          {/* Tabs */}
           <div className="grid grid-cols-3 gap-2">
             {[
               { id: 'foto' as AdminTab, label: 'Foto Galeri', Icon: ImageIcon },
               { id: 'musik' as AdminTab, label: 'Musik', Icon: Music },
-              { id: 'status' as AdminTab, label: 'Status AI & APK', Icon: Cpu },
+              { id: 'status' as AdminTab, label: 'Password & AI', Icon: Cpu },
             ].map(({ id, label, Icon }) => {
               const active = tab === id;
               return (
@@ -535,6 +419,7 @@ export function AdminPanelPage({ onBack, onMediaUpdated }: AdminPanelPageProps) 
                   ? 'bg-emerald-500/15 border-emerald-400/30 text-emerald-100'
                   : 'bg-rose-500/15 border-rose-400/30 text-rose-100'
               }`}
+              role="alert"
             >
               {feedback.type === 'ok' ? (
                 <CheckCircle2 className="w-4 h-4 shrink-0" />
@@ -660,7 +545,7 @@ export function AdminPanelPage({ onBack, onMediaUpdated }: AdminPanelPageProps) 
                   className="min-h-[44px] px-5 rounded-xl btn-accent text-xs font-semibold flex items-center gap-2 cursor-pointer disabled:opacity-60"
                 >
                   <Plus className="w-4 h-4" />
-                  <span>{photoBusy ? 'Menyimpan...' : 'Simpan Foto ke Galeri'}</span>
+                  <span>{photoBusy ? 'Menyimpan...' : 'Simpan Foto ke Perangkat'}</span>
                 </button>
               </form>
 
@@ -794,7 +679,7 @@ export function AdminPanelPage({ onBack, onMediaUpdated }: AdminPanelPageProps) 
                   className="min-h-[44px] px-5 rounded-xl btn-accent text-xs font-semibold flex items-center gap-2 cursor-pointer disabled:opacity-60"
                 >
                   <Plus className="w-4 h-4" />
-                  <span>{musicBusy ? 'Mengunggah...' : 'Simpan Lagu ke Playlist'}</span>
+                  <span>{musicBusy ? 'Menyimpan...' : 'Simpan Lagu ke Perangkat'}</span>
                 </button>
               </form>
 
@@ -817,7 +702,7 @@ export function AdminPanelPage({ onBack, onMediaUpdated }: AdminPanelPageProps) 
                         <div className="min-w-0 flex-1">
                           <p className="text-sm font-medium truncate">{t.judul}</p>
                           <p className="text-[11px] truncate" style={{ color: 'var(--theme-text-muted)' }}>
-                            {t.artis} · <span className="font-mono">{t.file}</span>
+                            {t.artis}
                           </p>
                         </div>
                         <button
@@ -836,9 +721,72 @@ export function AdminPanelPage({ onBack, onMediaUpdated }: AdminPanelPageProps) 
             </div>
           )}
 
-          {/* TAB 3: STATUS AI & APK */}
+          {/* TAB 3: PASSWORD LOKAL & STATUS AI */}
           {tab === 'status' && (
             <div className="space-y-4">
+              <div className="surface-panel rounded-2xl p-5 space-y-4">
+                <div className="flex items-center gap-2.5">
+                  <KeyRound className="w-5 h-5" style={{ color: 'var(--theme-accent)' }} />
+                  <h3 className="font-display text-2xl font-semibold">Ganti Password (Offline)</h3>
+                </div>
+                <p className="text-xs leading-relaxed" style={{ color: 'var(--theme-text-muted)' }}>
+                  Password disimpan sebagai hash SHA-256 + salt di perangkat ini (bukan teks asli).
+                </p>
+
+                <form onSubmit={handleUpdateGatePw} className="space-y-2">
+                  <label className="block text-xs" style={{ color: 'var(--theme-text-muted)' }}>
+                    Password Gerbang Baru {pwCustomGate ? '(kustom aktif)' : '(memakai bawaan)'}
+                  </label>
+                  <div className="flex gap-2">
+                    <input
+                      type="password"
+                      value={newGatePw}
+                      onChange={(e) => setNewGatePw(e.target.value)}
+                      placeholder="Minimal 4 karakter"
+                      className="flex-1 min-h-[42px] px-3.5 rounded-xl bg-black/35 border border-white/15 text-sm outline-none focus:border-[var(--theme-accent)]"
+                    />
+                    <button
+                      type="submit"
+                      className="min-h-[42px] px-4 rounded-xl btn-accent text-xs font-semibold cursor-pointer"
+                    >
+                      Simpan
+                    </button>
+                  </div>
+                </form>
+
+                <form onSubmit={handleUpdateAdminPw} className="space-y-2">
+                  <label className="block text-xs" style={{ color: 'var(--theme-text-muted)' }}>
+                    Password Admin Baru {pwCustomAdmin ? '(kustom aktif)' : '(memakai bawaan)'}
+                  </label>
+                  <div className="flex gap-2">
+                    <input
+                      type="password"
+                      value={newAdminPw}
+                      onChange={(e) => setNewAdminPw(e.target.value)}
+                      placeholder="Minimal 4 karakter"
+                      className="flex-1 min-h-[42px] px-3.5 rounded-xl bg-black/35 border border-white/15 text-sm outline-none focus:border-[var(--theme-accent)]"
+                    />
+                    <button
+                      type="submit"
+                      className="min-h-[42px] px-4 rounded-xl btn-accent text-xs font-semibold cursor-pointer"
+                    >
+                      Simpan
+                    </button>
+                  </div>
+                </form>
+
+                {(pwCustomGate || pwCustomAdmin) && (
+                  <button
+                    type="button"
+                    onClick={handleResetPasswords}
+                    className="min-h-[38px] px-3.5 rounded-xl bg-white/10 hover:bg-white/18 text-xs font-medium flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    <span>Kembalikan ke Password Bawaan</span>
+                  </button>
+                )}
+              </div>
+
               <div className="surface-panel rounded-2xl p-5 space-y-3">
                 <div className="flex items-center justify-between gap-3">
                   <div className="flex items-center gap-2.5">
@@ -847,36 +795,29 @@ export function AdminPanelPage({ onBack, onMediaUpdated }: AdminPanelPageProps) 
                   </div>
                   <span
                     className={`px-3 py-1 rounded-full text-xs font-semibold ${
-                      status.aiConfigured
+                      localAiSettings
                         ? 'bg-emerald-500/20 text-emerald-200 border border-emerald-400/30'
                         : 'bg-amber-500/20 text-amber-200 border border-amber-400/30'
                     }`}
                   >
-                    {status.aiConfigured ? 'Aktif' : 'Tidak aktif'}
+                    {localAiSettings ? getPreset(localAiSettings.provider).label : 'Belum diatur'}
                   </span>
                 </div>
-
                 <p className="text-xs leading-relaxed" style={{ color: 'var(--theme-text-muted)' }}>
-                  {status.aiConfigured
-                    ? 'Layanan Chat Bintang sudah terhubung di server dan bisa langsung dipakai oleh member tanpa pesan tambahan.'
-                    : 'Layanan Chat Bintang saat ini belum terhubung ke server.'}
+                  {localAiSettings
+                    ? `Chat Bintang langsung memanggil ${getPreset(localAiSettings.provider).label} memakai API key yang disimpan di menu Pengaturan AI.`
+                    : 'Buka halaman Chat Bintang → tombol Pengaturan AI untuk memasukkan penyedia dan API key langsung di perangkat ini.'}
                 </p>
               </div>
 
               <div className="surface-panel rounded-2xl p-5 space-y-3">
                 <div className="flex items-center gap-2.5">
                   <Smartphone className="w-5 h-5" style={{ color: 'var(--theme-accent)' }} />
-                  <h3 className="font-display text-2xl font-semibold">Build APK Otomatis di GitHub</h3>
+                  <h3 className="font-display text-2xl font-semibold">Mode Aplikasi Offline</h3>
                 </div>
                 <p className="text-xs leading-relaxed" style={{ color: 'var(--theme-text-muted)' }}>
-                  Workflow <span className="font-mono">.github/workflows/build-android-apk.yml</span> sudah tersedia untuk membangun file <span className="font-mono">.apk</span> langsung di GitHub Actions tanpa Android Studio:
+                  Login, buku 3D, galeri, pohon 30 alasan, musik, terminal 3D, game, dan penyimpanan foto/musik tambahan semuanya berjalan penuh di dalam perangkat tanpa bergantung pada endpoint <span className="font-mono">/api</span>.
                 </p>
-                <ol className="list-decimal list-inside text-xs space-y-1.5" style={{ color: 'var(--theme-text-muted)' }}>
-                  <li>Push seluruh proyek ke branch <span className="font-mono">main</span> di repository GitHub kamu.</li>
-                  <li>Buka tab <strong>Actions</strong> lalu pilih workflow <strong>Build Android APK</strong>.</li>
-                  <li>Setelah selesai, unduh artifact <strong>Semesta-Amalia-APK</strong>.</li>
-                  <li>Ekstrak file zip lalu langsung pasang <span className="font-mono">app-debug.apk</span> di HP Android.</li>
-                </ol>
               </div>
             </div>
           )}

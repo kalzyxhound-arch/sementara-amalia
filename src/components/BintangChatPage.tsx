@@ -11,7 +11,6 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import { apiUrl } from '../lib/apiBase';
 import {
   AI_PROVIDER_PRESETS,
   callDirectAI,
@@ -49,7 +48,7 @@ const STARTERS = [
   'Rangkum isi buku Tentang Amalia dong',
 ];
 
-export function BintangChatPage({ token, onBack }: BintangChatPageProps) {
+export function BintangChatPage({ onBack }: BintangChatPageProps) {
   const [messages, setMessages] = useState<ChatMessage[]>(() => {
     try {
       const saved = JSON.parse(localStorage.getItem(CHAT_HISTORY_KEY) || '[]');
@@ -191,33 +190,24 @@ export function BintangChatPage({ token, onBack }: BintangChatPageProps) {
     setMessages((prev) => [...prev, { role: 'user', text: clean }]);
     setBusy(true);
 
+    const activeSettings = savedSettings || loadAISettings();
+    if (!activeSettings) {
+      setMessages((prev) => prev.slice(0, -1));
+      setInput(clean);
+      setBusy(false);
+      setSettingsOpen(true);
+      setSettingsNotice({
+        type: 'err',
+        text: 'Masukkan API key di Pengaturan AI lalu tekan Simpan terlebih dahulu agar Bintang bisa membalas.',
+      });
+      return;
+    }
+
     try {
-      if (savedSettings) {
-        const reply = await callDirectAI(savedSettings, clean, priorHistory);
-        setMessages((prev) => [...prev, { role: 'assistant', text: reply }]);
-      } else {
-        const res = await fetch(apiUrl('/api/chat'), {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${token}`,
-          },
-          body: JSON.stringify({ message: clean, history: priorHistory }),
-        });
-        const contentType = res.headers.get('content-type') || '';
-        if (!contentType.includes('application/json')) {
-          throw new Error(
-            'Server chat belum terhubung. Buka menu Pengaturan AI di kanan atas untuk memakai API key langsung di perangkat ini.'
-          );
-        }
-        const data = await res.json();
-        if (!res.ok) {
-          throw new Error(data?.error || 'Bintang belum bisa membalas sekarang.');
-        }
-        setMessages((prev) => [...prev, { role: 'assistant', text: data.reply }]);
-      }
+      const reply = await callDirectAI(activeSettings, clean, priorHistory);
+      setMessages((prev) => [...prev, { role: 'assistant', text: reply }]);
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : 'Gagal terhubung ke AI Bintang.');
+      setError(err instanceof Error ? err.message : 'Gagal terhubung ke penyedia AI.');
     } finally {
       setBusy(false);
     }
@@ -240,8 +230,8 @@ export function BintangChatPage({ token, onBack }: BintangChatPageProps) {
 
   const currentPreset = getPreset(provider);
   const subtitle = savedSettings
-    ? `Asisten AI · ${getPreset(savedSettings.provider).label} (perangkat ini)`
-    : 'Asisten AI · riwayat tersimpan di perangkat ini';
+    ? `Asisten AI · ${getPreset(savedSettings.provider).label} (langsung dari perangkat)`
+    : 'Asisten AI · Atur API key di Pengaturan AI';
 
   return (
     <div className="relative z-10 max-w-2xl mx-auto px-4 sm:px-6 pt-5 pb-28 min-h-[calc(100dvh-20px)] flex flex-col anim-rise">
