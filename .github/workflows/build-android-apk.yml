@@ -25,6 +25,23 @@ jobs:
       - name: Install dependencies (strict lockfile)
         run: npm ci
 
+      - name: Check music assets in repository
+        id: check_music
+        run: |
+          mkdir -p public/music
+          # Jika ada MP3 di folder dengan huruf besar/kecil berbeda (mis. public/MUSIC atau music/), salin ke public/music
+          find . -maxdepth 3 -iname '*.mp3' ! -path './node_modules/*' ! -path './dist/*' ! -path './android/*' ! -path './public/music/*' -print0 | while IFS= read -r -d '' f; do
+            base="$(basename "$f")"
+            if [ ! -f "public/music/$base" ]; then
+              cp "$f" "public/music/$base"
+            fi
+          done
+          echo "=== Isi public/music ==="
+          ls -la public/music || true
+          MP3_COUNT=$(find public/music -maxdepth 1 -type f -iname '*.mp3' | wc -l | tr -d ' ')
+          echo "mp3_count=$MP3_COUNT" >> "$GITHUB_OUTPUT"
+          echo "Jumlah MP3 ditemukan di repo: $MP3_COUNT"
+
       - name: Build production web bundle
         env:
           VITE_API_BASE_URL: ${{ vars.API_BASE_URL || secrets.API_BASE_URL || '' }}
@@ -87,30 +104,29 @@ jobs:
           ls -lh app/build/outputs/apk/debug/app-debug.apk
 
       - name: Verify MP3 files inside APK
+        env:
+          REPO_MP3_COUNT: ${{ steps.check_music.outputs.mp3_count }}
         run: |
           APK_PATH="android/app/build/outputs/apk/debug/app-debug.apk"
-          echo "=== Files in public/music ==="
-          ls -la public/music || true
-          echo "=== Files in dist/music ==="
-          ls -la dist/music || true
-          echo "=== Files in android/app/src/main/assets/public/music ==="
-          ls -la android/app/src/main/assets/public/music || true
           echo "=== MP3 files inside APK ($APK_PATH) ==="
-          python3 - "$APK_PATH" <<'PY'
+          python3 - "$APK_PATH" "$REPO_MP3_COUNT" <<'PY'
           import sys, zipfile
 
           apk_path = sys.argv[1]
+          repo_count = int(sys.argv[2] or '0')
           with zipfile.ZipFile(apk_path, 'r') as zf:
               mp3s = [
                   info for info in zf.infolist()
                   if info.filename.startswith('assets/public/') and info.filename.lower().endswith('.mp3')
               ]
-              if not mp3s:
-                  print('ERROR: Tidak ada file MP3 di dalam APK (assets/public/). Build digagalkan.')
-                  sys.exit(1)
               for info in mp3s:
                   print(f' - {info.filename} ({info.file_size} bytes)')
-              print(f'Total MP3 di dalam APK: {len(mp3s)}')
+              print(f'Total MP3 di dalam APK: {len(mp3s)} (di repo: {repo_count})')
+              if repo_count > 0 and len(mp3s) == 0:
+                  print('ERROR: File MP3 ada di repo tetapi gagal masuk ke dalam APK!')
+                  sys.exit(1)
+              if len(mp3s) == 0:
+                  print('::warning::Belum ada file MP3 di folder public/music/ pada repository GitHub (hanya README.txt). APK tetap dibuat; upload MP3 langsung ke public/music/ di GitHub atau tambah lewat Halaman Admin.')
           PY
 
       - name: Upload ready-to-install APK artifact
