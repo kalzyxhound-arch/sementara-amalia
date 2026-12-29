@@ -16,18 +16,14 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Setup Node.js 20
+      - name: Setup Node.js 22
         uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22
+          cache: npm
 
-      - name: Install dependencies
-        run: |
-          if [ -f package-lock.json ]; then
-            npm ci
-          else
-            npm install
-          fi
+      - name: Install dependencies (strict lockfile)
+        run: npm ci
 
       - name: Build production web bundle
         env:
@@ -38,12 +34,17 @@ jobs:
         uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: 21
+          java-version: '21'
 
-      - name: Setup Android SDK
+      - name: Setup Android SDK (API 35 for Capacitor 7)
         uses: android-actions/setup-android@v3
 
-      - name: Install Capacitor CLI & Android platform
+      - name: Accept Android SDK licenses & install required API 35 packages
+        run: |
+          yes | sdkmanager --licenses >/dev/null || true
+          sdkmanager "platform-tools" "platforms;android-35" "build-tools;35.0.0"
+
+      - name: Install Capacitor 7 CLI & Android platform
         run: npm install --no-save @capacitor/core@7 @capacitor/cli@7 @capacitor/android@7
 
       - name: Add Android project (if missing)
@@ -59,14 +60,13 @@ jobs:
           fi
           SRC="public/pwa-512x512.png"
           if [ -f "$SRC" ]; then
-            for entry in "mdpi:48" "hdpi:72" "xhdpi:96" "xxhdpi:144" "xxxhdpi:192"; do
-              DENSITY="${entry%%:*}"
-              SIZE="${entry##*:}"
+            for entry in "mdpi:48:108" "hdpi:72:162" "xhdpi:96:216" "xxhdpi:144:324" "xxxhdpi:192:432"; do
+              IFS=':' read -r DENSITY ICON_SIZE FG_SIZE <<< "$entry"
               OUT_DIR="android/app/src/main/res/mipmap-${DENSITY}"
               mkdir -p "$OUT_DIR"
-              convert "$SRC" -resize "${SIZE}x${SIZE}" "$OUT_DIR/ic_launcher.png"
-              convert "$SRC" -resize "${SIZE}x${SIZE}" "$OUT_DIR/ic_launcher_round.png"
-              convert "$SRC" -resize "${SIZE}x${SIZE}" "$OUT_DIR/ic_launcher_foreground.png"
+              convert "$SRC" -resize "${ICON_SIZE}x${ICON_SIZE}" "$OUT_DIR/ic_launcher.png"
+              convert "$SRC" -resize "${ICON_SIZE}x${ICON_SIZE}" "$OUT_DIR/ic_launcher_round.png"
+              convert "$SRC" -resize "$((FG_SIZE * 72 / 100))x$((FG_SIZE * 72 / 100))" -gravity center -background "#080a1c" -extent "${FG_SIZE}x${FG_SIZE}" "$OUT_DIR/ic_launcher_foreground.png"
             done
           fi
 
