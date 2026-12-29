@@ -70,9 +70,32 @@ export interface GalleryItem {
   tema: string;
 }
 
+export type MusicSourceType = 'apk-local' | 'device-upload' | 'online-url' | 'online-sync';
+
 export interface MusicTrack {
   id: string;
   judul: string;
   artis: string;
   file: string;
+  sourceType?: MusicSourceType;
+  enabled?: boolean;
+  isDefault?: boolean;
+  originalFileName?: string;
+  sizeBytes?: number;
+  cloudUpdatedAt?: number;
+}
+
+export interface PlaylistTrackOverride {
+  judul?: string;
+  artis?: string;
+  enabled?: boolean;
+}
+
+export interface PlaylistState {
+  order: string[];
+  deletedIds: string[];
+  overrides: Record<string, PlaylistTrackOverride>;
+  defaultTrackId: string | null;
+  remotePlaylistUrl: string;
+  updatedAt: number;
 }

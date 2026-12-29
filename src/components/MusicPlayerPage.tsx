@@ -8,13 +8,19 @@ import {
   Volume2,
   VolumeX,
 } from 'lucide-react';
-import { loadBundledMusicTracks } from '../lib/musicLoader';
-import type { MusicTrack } from '../types';
+import {
+  buildManagedPlaylist,
+  describeTrackLocation,
+  loadBundledMusicTracks,
+} from '../lib/musicLoader';
+import type { MusicTrack, PlaylistState } from '../types';
 import { PageHeader } from './PageHeader';
 
 export interface MusicController {
   tracks: MusicTrack[];
+  allTracks: MusicTrack[];
   currentIndex: number;
+  defaultTrackIndex: number;
   currentTrack: MusicTrack | null;
   isPlaying: boolean;
   shuffle: boolean;
@@ -39,12 +45,19 @@ export interface MusicController {
 const ALL_FAILED_MESSAGE =
   'Semua lagu gagal diputar. Pastikan file audio valid dan ada di public/music/ atau Halaman Admin.';
 
-export function useMusicPlayer(extraTracks: MusicTrack[] = []): MusicController {
+export function useMusicPlayer(
+  extraTracks: MusicTrack[] = [],
+  playlistState?: PlaylistState | null
+): MusicController {
   const bundledTracks = useMemo(() => loadBundledMusicTracks(), []);
-  const tracks = useMemo(
-    () => [...bundledTracks, ...extraTracks],
-    [bundledTracks, extraTracks]
+  const managed = useMemo(
+    () => buildManagedPlaylist(bundledTracks, extraTracks, playlistState),
+    [bundledTracks, extraTracks, playlistState]
   );
+  const tracks = managed.playableTracks;
+  const allTracks = managed.allTracks;
+  const defaultTrackIndex = managed.defaultPlayIndex;
+
   const tracksRef = useRef<MusicTrack[]>(tracks);
   tracksRef.current = tracks;
 
@@ -56,8 +69,9 @@ export function useMusicPlayer(extraTracks: MusicTrack[] = []): MusicController 
   const inGestureLoopRef = useRef<boolean>(false);
   const failedIndicesRef = useRef<Set<number>>(new Set());
   const shouldAutoPlayRef = useRef<boolean>(false);
+  const userSelectedRef = useRef<boolean>(false);
 
-  const [currentIndex, setCurrentIndex] = useState(0);
+  const [currentIndex, setCurrentIndex] = useState(defaultTrackIndex);
   const currentIndexRef = useRef(currentIndex);
   currentIndexRef.current = currentIndex;
 
@@ -303,14 +317,20 @@ export function useMusicPlayer(extraTracks: MusicTrack[] = []): MusicController 
       return;
     }
 
-    const safeIdx = currentIndex >= tracks.length ? 0 : currentIndex;
+    let safeIdx = currentIndex;
+    if (!userSelectedRef.current && !isPlayingRef.current) {
+      safeIdx = defaultTrackIndex;
+    } else if (safeIdx >= tracks.length || safeIdx < 0) {
+      safeIdx = defaultTrackIndex < tracks.length ? defaultTrackIndex : 0;
+    }
+
     if (safeIdx !== currentIndex) {
       setCurrentIndex(safeIdx);
       currentIndexRef.current = safeIdx;
     }
 
     const activeTrack = tracks[safeIdx];
-    if (audio && activeTrack && loadedSrcRef.current && loadedSrcRef.current !== activeTrack.file) {
+    if (audio && activeTrack && loadedSrcRef.current !== activeTrack.file) {
       shouldAutoPlayRef.current = false;
       audio.pause();
       setIsPlaying(false);
@@ -321,7 +341,7 @@ export function useMusicPlayer(extraTracks: MusicTrack[] = []): MusicController 
       setDuration(0);
       setFileMissing(false);
     }
-  }, [currentIndex, tracks]);
+  }, [currentIndex, defaultTrackIndex, tracks]);
 
   const currentTrack = tracks.length > 0 ? tracks[currentIndex] || tracks[0] : null;
 
@@ -331,7 +351,7 @@ export function useMusicPlayer(extraTracks: MusicTrack[] = []): MusicController 
     audio.volume = volume;
     audioRef.current = audio;
 
-    const initial = tracksRef.current[0];
+    const initial = tracksRef.current[defaultTrackIndex] || tracksRef.current[0];
     if (initial) {
       loadedSrcRef.current = initial.file;
       audio.src = getPlayableSrc(initial.file);
@@ -408,6 +428,7 @@ export function useMusicPlayer(extraTracks: MusicTrack[] = []): MusicController 
   const togglePlay = () => {
     const audio = audioRef.current;
     if (!audio || tracksRef.current.length === 0) return;
+    userSelectedRef.current = true;
     if (isPlayingRef.current) {
       shouldAutoPlayRef.current = false;
       audio.pause();
@@ -423,6 +444,7 @@ export function useMusicPlayer(extraTracks: MusicTrack[] = []): MusicController 
 
   const selectTrack = (idx: number, autoPlay = true) => {
     if (tracksRef.current.length === 0) return;
+    userSelectedRef.current = true;
     failedIndicesRef.current.clear();
     setAllFailed(false);
     setFileMissing(false);
@@ -440,6 +462,7 @@ export function useMusicPlayer(extraTracks: MusicTrack[] = []): MusicController 
       return false;
     }
 
+    userSelectedRef.current = true;
     const tried = new Set<number>();
     failedIndicesRef.current.clear();
     setAllFailed(false);
@@ -524,6 +547,7 @@ export function useMusicPlayer(extraTracks: MusicTrack[] = []): MusicController 
   const nextTrack = () => {
     const list = tracksRef.current;
     if (list.length === 0) return;
+    userSelectedRef.current = true;
     failedIndicesRef.current.clear();
     setAllFailed(false);
     setFileMissing(false);
@@ -536,6 +560,7 @@ export function useMusicPlayer(extraTracks: MusicTrack[] = []): MusicController 
   const prevTrack = () => {
     const list = tracksRef.current;
     if (list.length === 0) return;
+    userSelectedRef.current = true;
     failedIndicesRef.current.clear();
     setAllFailed(false);
     setFileMissing(false);
@@ -553,7 +578,9 @@ export function useMusicPlayer(extraTracks: MusicTrack[] = []): MusicController 
 
   return {
     tracks,
+    allTracks,
     currentIndex,
+    defaultTrackIndex,
     currentTrack,
     isPlaying,
     shuffle,
@@ -648,15 +675,15 @@ export function MusicPlayerPage({
 
         <div className="text-center">
           <p className="text-xs mb-1 tabular-nums" style={{ color: 'var(--theme-accent)' }}>
-            {hasTracks ? `Track ${player.currentIndex + 1} / ${player.tracks.length}` : 'Belum ada lagu'}
+            {hasTracks ? `Track ${player.currentIndex + 1} / ${player.tracks.length}` : 'Belum ada lagu aktif'}
           </p>
           <h3 className="font-display text-3xl font-semibold leading-tight">
             {activeTrack ? activeTrack.judul : 'Playlist masih kosong'}
           </h3>
           <p className="text-xs mt-1 truncate" style={{ color: 'var(--theme-text-muted)' }}>
             {activeTrack
-              ? activeTrack.artis || (activeTrack.file.startsWith('data:') ? 'Audio tersimpan' : activeTrack.file)
-              : 'Tambahkan lagu lewat Halaman Admin untuk mulai memutar musik.'}
+              ? `${activeTrack.artis || 'Musik Semesta Amalia'} · ${describeTrackLocation(activeTrack).badge}`
+              : 'Tambahkan atau aktifkan lagu lewat Halaman Admin untuk mulai memutar musik.'}
           </p>
         </div>
 
@@ -668,7 +695,7 @@ export function MusicPlayerPage({
             max={player.duration || 100}
             step={1}
             disabled={!hasTracks}
-            value={player.currentTime}
+            value={Math.min(player.currentTime, player.duration || 100)}
             onChange={(e) => player.seekTo(Number(e.target.value))}
             className="w-full accent-[var(--theme-accent)] cursor-pointer disabled:opacity-40"
             aria-label="Posisi lagu"

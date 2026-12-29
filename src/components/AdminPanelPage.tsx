@@ -1,22 +1,51 @@
-import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { onAuthStateChanged, type User } from 'firebase/auth';
 import {
   AlertCircle,
+  ArrowDown,
+  ArrowUp,
+  Check,
   CheckCircle2,
+  Cloud,
+  CloudOff,
   Cpu,
+  Download,
+  Edit3,
   Image as ImageIcon,
   KeyRound,
   Link2,
   Lock,
   LogOut,
   Music,
+  Pause,
+  Play,
   Plus,
+  Power,
+  RefreshCw,
   RotateCcw,
+  Save,
   Shield,
   Smartphone,
+  Star,
   Trash2,
   Upload,
+  X,
 } from 'lucide-react';
-import type { GalleryItem, MusicTrack } from '../types';
+import { auth } from '../firebase';
+import {
+  ADMIN_CLOUD_EMAIL,
+  deleteTrackInCloud,
+  isAuthorizedCloudAdmin,
+  MAX_CLOUD_AUDIO_BYTES,
+  pullCloudMusicToLocal,
+  pushAllLocalTracksToCloud,
+  pushPlaylistConfigToCloud,
+  pushTrackMetadataUpdateToCloud,
+  pushTrackToCloud,
+  signInCloudAdmin,
+  signOutCloudAdmin,
+} from '../lib/cloudMusicSync';
+import type { GalleryItem, MusicTrack, PlaylistState } from '../types';
 import { getPreset, loadAISettings } from '../lib/directAi';
 import {
   hasCustomAdminPassword,
@@ -27,12 +56,20 @@ import {
   verifyAdminPassword,
 } from '../lib/localAuth';
 import {
+  DEFAULT_PLAYLIST_STATE,
   deleteLocalPhoto,
   deleteLocalTrack,
   loadLocalMedia,
   saveLocalPhoto,
   saveLocalTrack,
+  savePlaylistState,
+  syncRemotePlaylistTracks,
 } from '../lib/localMediaStore';
+import {
+  buildManagedPlaylist,
+  describeTrackLocation,
+  loadBundledMusicTracks,
+} from '../lib/musicLoader';
 import { PageHeader } from './PageHeader';
 
 interface AdminPanelPageProps {
@@ -89,13 +126,41 @@ export function AdminPanelPage({ onBack, onMediaUpdated }: AdminPanelPageProps) 
   const [photoFile, setPhotoFile] = useState<File | null>(null);
   const [photoBusy, setPhotoBusy] = useState(false);
 
-  // Form Musik
+  // Form Musik & Pengelolaan Playlist
   const [musicSource, setMusicSource] = useState<'file' | 'url'>('file');
   const [musicJudul, setMusicJudul] = useState('');
   const [musicArtis, setMusicArtis] = useState('');
   const [musicUrl, setMusicUrl] = useState('');
   const [musicFile, setMusicFile] = useState<File | null>(null);
+  const [musicAsDefault, setMusicAsDefault] = useState(false);
   const [musicBusy, setMusicBusy] = useState(false);
+
+  const [playlistState, setPlaylistState] = useState<PlaylistState>(DEFAULT_PLAYLIST_STATE);
+  const [playlistDirty, setPlaylistDirty] = useState(false);
+  const [savingPlaylist, setSavingPlaylist] = useState(false);
+  const [editingTrackId, setEditingTrackId] = useState<string | null>(null);
+  const [editJudul, setEditJudul] = useState('');
+  const [editArtis, setEditArtis] = useState('');
+  const [remoteUrlInput, setRemoteUrlInput] = useState('');
+  const [syncBusy, setSyncBusy] = useState(false);
+
+  // Sinkronisasi Cloud Firebase (Browser -> Aplikasi Android)
+  const [cloudUser, setCloudUser] = useState<User | null>(() => auth.currentUser);
+  const [cloudBusy, setCloudBusy] = useState(false);
+  const [isOnline, setIsOnline] = useState<boolean>(
+    typeof navigator !== 'undefined' ? navigator.onLine : true
+  );
+
+  // Preview audio langsung di Halaman Admin
+  const previewAudioRef = useRef<HTMLAudioElement | null>(null);
+  const [previewTrackId, setPreviewTrackId] = useState<string | null>(null);
+  const [previewStatus, setPreviewStatus] = useState<string | null>(null);
+
+  const bundledTracks = useMemo(() => loadBundledMusicTracks(), []);
+  const managedPlaylist = useMemo(
+    () => buildManagedPlaylist(bundledTracks, tracks, playlistState),
+    [bundledTracks, tracks, playlistState]
+  );
 
   // Form Ganti Password Lokal
   const [newGatePw, setNewGatePw] = useState('');
@@ -105,11 +170,36 @@ export function AdminPanelPage({ onBack, onMediaUpdated }: AdminPanelPageProps) 
 
   const localAiSettings = loadAISettings();
 
+  const stopPreview = useCallback(() => {
+    const audio = previewAudioRef.current;
+    if (audio) {
+      audio.pause();
+      audio.removeAttribute('src');
+    }
+    setPreviewTrackId(null);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (previewAudioRef.current) {
+        previewAudioRef.current.pause();
+        previewAudioRef.current = null;
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    if (tab !== 'musik') stopPreview();
+  }, [tab, stopPreview]);
+
   const fetchCustomMedia = useCallback(async () => {
     try {
       const data = await loadLocalMedia();
       setPhotos(data.photos);
       setTracks(data.tracks);
+      setPlaylistState(data.playlistState);
+      setRemoteUrlInput(data.playlistState.remotePlaylistUrl || '');
+      setPlaylistDirty(false);
     } catch {
       // Abaikan jika penyimpanan belum siap
     }
@@ -118,6 +208,19 @@ export function AdminPanelPage({ onBack, onMediaUpdated }: AdminPanelPageProps) 
   useEffect(() => {
     void fetchCustomMedia();
   }, [fetchCustomMedia]);
+
+  useEffect(() => {
+    const unsubAuth = onAuthStateChanged(auth, (u) => setCloudUser(u));
+    const onOnline = () => setIsOnline(true);
+    const onOffline = () => setIsOnline(false);
+    window.addEventListener('online', onOnline);
+    window.addEventListener('offline', onOffline);
+    return () => {
+      unsubAuth();
+      window.removeEventListener('online', onOnline);
+      window.removeEventListener('offline', onOffline);
+    };
+  }, []);
 
   const handleAdminLogin = async (e: FormEvent) => {
     e.preventDefault();
@@ -220,32 +323,77 @@ export function AdminPanelPage({ onBack, onMediaUpdated }: AdminPanelPageProps) 
     setMusicBusy(true);
     try {
       let file = '';
+      let originalFileName: string | undefined;
+      let sizeBytes: number | undefined;
+      let sourceType: MusicTrack['sourceType'] = 'online-url';
+
       if (musicSource === 'file') {
         if (!musicFile) throw new Error('Pilih file audio (MP3/M4A/WAV/OGG) terlebih dahulu.');
+        if (musicFile.size <= 0) throw new Error('File audio kosong (0 byte).');
         if (musicFile.size > 12 * 1024 * 1024) {
           throw new Error('Ukuran file audio maksimal 12 MB.');
         }
         file = await readFileAsDataUrl(musicFile);
+        originalFileName = musicFile.name;
+        sizeBytes = musicFile.size;
+        sourceType = 'device-upload';
       } else {
         if (!isSafeMediaUrl(musicUrl)) {
           throw new Error('Masukkan URL audio http:// atau https:// yang valid.');
         }
         file = musicUrl.trim();
+        sourceType = file.startsWith('/music/') ? 'apk-local' : 'online-url';
       }
 
+      const trackId = `local-track-${Date.now()}`;
       const track: MusicTrack = {
-        id: `local-track-${Date.now()}`,
+        id: trackId,
         judul: musicJudul.trim().slice(0, 80),
-        artis: musicArtis.trim().slice(0, 60) || 'Pilihan Felix',
+        artis: musicArtis.trim().slice(0, 60) || 'Musik Semesta Amalia',
         file,
+        sourceType,
+        enabled: true,
+        originalFileName,
+        sizeBytes,
       };
       await saveLocalTrack(track);
+
+      const currentOrder = managedPlaylist.allTracks.map((t) => t.id);
+      const nextState: PlaylistState = {
+        ...playlistState,
+        order: [...currentOrder.filter((id) => id !== trackId), trackId],
+        deletedIds: playlistState.deletedIds.filter((id) => id !== trackId),
+        defaultTrackId: musicAsDefault ? trackId : playlistState.defaultTrackId,
+      };
+      await savePlaylistState(nextState);
 
       setMusicJudul('');
       setMusicArtis('');
       setMusicUrl('');
       setMusicFile(null);
-      setFeedback({ type: 'ok', text: `Lagu "${track.judul}" tersimpan di perangkat dan tampil di Ruang Musik.` });
+      setMusicAsDefault(false);
+
+      let cloudNote = '';
+      if (isAuthorizedCloudAdmin(auth.currentUser) && isOnline) {
+        if (sizeBytes && sizeBytes > MAX_CLOUD_AUDIO_BYTES) {
+          cloudNote = ' (tersimpan di perangkat saja; ukuran > 8 MB tidak dikirim ke Cloud).';
+        } else {
+          try {
+            await pushTrackToCloud(track);
+            await pushPlaylistConfigToCloud(nextState);
+            cloudNote = ' & otomatis dikirim ke Cloud (ikut masuk ke APK saat online).';
+          } catch (cloudErr) {
+            cloudNote = ` (tersimpan di perangkat; gagal kirim ke Cloud: ${
+              cloudErr instanceof Error ? cloudErr.message : 'kesalahan jaringan'
+            }).`;
+          }
+        }
+      }
+
+      setFeedback({
+        type: 'ok',
+        text: `Lagu "${track.judul}" tersimpan permanen dan tampil di Ruang Musik${cloudNote}`,
+      });
       await fetchCustomMedia();
       onMediaUpdated();
     } catch (err) {
@@ -255,16 +403,358 @@ export function AdminPanelPage({ onBack, onMediaUpdated }: AdminPanelPageProps) 
     }
   };
 
-  const handleDeleteMusic = async (id: string, judul: string) => {
+  const handleDeleteMusic = async (track: MusicTrack) => {
     setFeedback(null);
+    if (previewTrackId === track.id) stopPreview();
     try {
-      await deleteLocalTrack(id);
-      setFeedback({ type: 'ok', text: `Lagu "${judul}" dihapus dari Ruang Musik.` });
+      await deleteLocalTrack(track.id);
+      const nextOrder = managedPlaylist.allTracks
+        .map((t) => t.id)
+        .filter((id) => id !== track.id);
+      const nextDeleted = playlistState.deletedIds.includes(track.id)
+        ? playlistState.deletedIds
+        : [...playlistState.deletedIds, track.id];
+      const nextOverrides = { ...playlistState.overrides };
+      delete nextOverrides[track.id];
+
+      const nextState: PlaylistState = {
+        ...playlistState,
+        order: nextOrder,
+        deletedIds: nextDeleted,
+        overrides: nextOverrides,
+        defaultTrackId: playlistState.defaultTrackId === track.id ? null : playlistState.defaultTrackId,
+      };
+      await savePlaylistState(nextState);
+
+      if (isAuthorizedCloudAdmin(auth.currentUser) && isOnline) {
+        try {
+          await deleteTrackInCloud(track.id);
+          await pushPlaylistConfigToCloud(nextState);
+        } catch {
+          // Abaikan error cloud saat menghapus agar penghapusan lokal tetap jalan
+        }
+      }
+
+      setFeedback({
+        type: 'ok',
+        text: `Lagu "${track.judul}" dihapus permanen dan tidak akan muncul kembali saat aplikasi dibuka ulang.`,
+      });
       await fetchCustomMedia();
       onMediaUpdated();
     } catch (err) {
       setFeedback({ type: 'err', text: err instanceof Error ? err.message : 'Gagal menghapus lagu.' });
     }
+  };
+
+  const handleMoveTrack = (idx: number, dir: -1 | 1) => {
+    const ids = managedPlaylist.allTracks.map((t) => t.id);
+    const target = idx + dir;
+    if (target < 0 || target >= ids.length) return;
+    [ids[idx], ids[target]] = [ids[target], ids[idx]];
+    setPlaylistState((prev) => ({ ...prev, order: ids }));
+    setPlaylistDirty(true);
+  };
+
+  const handleToggleTrackEnabled = (track: MusicTrack) => {
+    const nextEnabled = track.enabled === false;
+    setPlaylistState((prev) => ({
+      ...prev,
+      overrides: {
+        ...prev.overrides,
+        [track.id]: {
+          ...prev.overrides[track.id],
+          enabled: nextEnabled,
+        },
+      },
+      defaultTrackId:
+        !nextEnabled && prev.defaultTrackId === track.id ? null : prev.defaultTrackId,
+    }));
+    setPlaylistDirty(true);
+  };
+
+  const handleSetDefaultTrack = (track: MusicTrack) => {
+    setPlaylistState((prev) => ({
+      ...prev,
+      defaultTrackId: track.id,
+      overrides: {
+        ...prev.overrides,
+        [track.id]: {
+          ...prev.overrides[track.id],
+          enabled: true,
+        },
+      },
+    }));
+    setPlaylistDirty(true);
+  };
+
+  const handleStartEditTrack = (track: MusicTrack) => {
+    setEditingTrackId(track.id);
+    setEditJudul(track.judul);
+    setEditArtis(track.artis || '');
+  };
+
+  const handleApplyEditTrack = (trackId: string) => {
+    const cleanTitle = editJudul.trim().slice(0, 80);
+    if (!cleanTitle) {
+      setFeedback({ type: 'err', text: 'Judul lagu tidak boleh kosong.' });
+      return;
+    }
+    const cleanArtist = editArtis.trim().slice(0, 60) || 'Musik Semesta Amalia';
+    setPlaylistState((prev) => ({
+      ...prev,
+      overrides: {
+        ...prev.overrides,
+        [trackId]: {
+          ...prev.overrides[trackId],
+          judul: cleanTitle,
+          artis: cleanArtist,
+        },
+      },
+    }));
+    setEditingTrackId(null);
+    setPlaylistDirty(true);
+  };
+
+  const handleSavePlaylistChanges = async () => {
+    setFeedback(null);
+    setSavingPlaylist(true);
+    try {
+      const normalizedOrder = managedPlaylist.allTracks.map((t) => t.id);
+      const saved = await savePlaylistState({
+        ...playlistState,
+        order: normalizedOrder,
+        remotePlaylistUrl: remoteUrlInput.trim(),
+      });
+      setPlaylistState(saved);
+      setPlaylistDirty(false);
+
+      let cloudSyncedMsg = '';
+      if (isAuthorizedCloudAdmin(auth.currentUser) && isOnline) {
+        try {
+          for (const t of managedPlaylist.allTracks) {
+            await pushTrackMetadataUpdateToCloud(t);
+          }
+          await pushPlaylistConfigToCloud({ ...saved, order: normalizedOrder });
+          cloudSyncedMsg = ' & disinkronkan ke Cloud.';
+        } catch {
+          cloudSyncedMsg = ' (perubahan lokal tersimpan; sinkronisasi Cloud gagal).';
+        }
+      }
+
+      onMediaUpdated();
+      setFeedback({
+        type: 'ok',
+        text: `Perubahan playlist (urutan, judul, status aktif, dan default) tersimpan permanen${cloudSyncedMsg}`,
+      });
+    } catch (err) {
+      setFeedback({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Gagal menyimpan perubahan playlist.',
+      });
+    } finally {
+      setSavingPlaylist(false);
+    }
+  };
+
+  const handleConnectCloudAdmin = async () => {
+    setFeedback(null);
+    setCloudBusy(true);
+    try {
+      const user = await signInCloudAdmin();
+      setCloudUser(user);
+      setFeedback({
+        type: 'ok',
+        text: `Akun Cloud Admin (${user.email}) terhubung. Sekarang tekan "Kirim Semua Lagu Browser ke Cloud" atau unggah lagu baru.`,
+      });
+    } catch (err) {
+      setFeedback({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Gagal menghubungkan akun Google Admin.',
+      });
+    } finally {
+      setCloudBusy(false);
+    }
+  };
+
+  const handleDisconnectCloudAdmin = async () => {
+    setFeedback(null);
+    await signOutCloudAdmin();
+    setCloudUser(null);
+    setFeedback({ type: 'ok', text: 'Akun Google Admin Cloud diputuskan dari sesi ini.' });
+  };
+
+  const handlePushAllToCloud = async () => {
+    setFeedback(null);
+    setCloudBusy(true);
+    try {
+      const count = await pushAllLocalTracksToCloud(managedPlaylist.allTracks, {
+        ...playlistState,
+        order: managedPlaylist.allTracks.map((t) => t.id),
+      });
+      await fetchCustomMedia();
+      onMediaUpdated();
+      setFeedback({
+        type: 'ok',
+        text: `${count} lagu beserta urutan playlist berhasil dikirim ke Cloud! Aplikasi Android (APK) akan mengunduhnya otomatis saat online.`,
+      });
+    } catch (err) {
+      setFeedback({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Gagal mengirim playlist ke Cloud.',
+      });
+    } finally {
+      setCloudBusy(false);
+    }
+  };
+
+  const handlePullFromCloud = async () => {
+    setFeedback(null);
+    setCloudBusy(true);
+    try {
+      const summary = await pullCloudMusicToLocal();
+      await fetchCustomMedia();
+      onMediaUpdated();
+      setFeedback({
+        type: 'ok',
+        text: summary.changed
+          ? `Sinkronisasi selesai: ${summary.syncedTracks} lagu diperbarui, ${summary.removedTracks} dihapus.`
+          : 'Playlist perangkat sudah sama dengan versi Cloud terbaru.',
+      });
+    } catch (err) {
+      setFeedback({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Gagal mengambil lagu dari Cloud.',
+      });
+    } finally {
+      setCloudBusy(false);
+    }
+  };
+
+  const handleTogglePreview = async (track: MusicTrack) => {
+    setPreviewStatus(null);
+    if (previewTrackId === track.id) {
+      stopPreview();
+      return;
+    }
+    let audio = previewAudioRef.current;
+    if (!audio) {
+      audio = new Audio();
+      audio.preload = 'auto';
+      audio.onended = () => setPreviewTrackId(null);
+      audio.onerror = () => {
+        setPreviewTrackId(null);
+        setPreviewStatus(`Preview "${track.judul}" gagal diputar.`);
+      };
+      previewAudioRef.current = audio;
+    }
+    audio.pause();
+    audio.onended = () => setPreviewTrackId(null);
+    audio.src = track.file;
+    audio.load();
+    setPreviewTrackId(track.id);
+    try {
+      await audio.play();
+      setPreviewStatus(`Memutar preview: ${track.judul}`);
+    } catch {
+      if (track.file.startsWith('./music/') || track.file.startsWith('/music/')) {
+        try {
+          const res = await fetch(track.file);
+          if (res.ok) {
+            const blob = await res.blob();
+            if (blob.size > 0) {
+              const objUrl = URL.createObjectURL(blob);
+              audio.onended = () => {
+                URL.revokeObjectURL(objUrl);
+                setPreviewTrackId(null);
+              };
+              audio.src = objUrl;
+              audio.load();
+              await audio.play();
+              setPreviewStatus(`Memutar preview: ${track.judul}`);
+              return;
+            }
+          }
+        } catch {
+          // Lanjut tampilkan pesan gagal preview
+        }
+      }
+      setPreviewTrackId(null);
+      setPreviewStatus(`Preview "${track.judul}" gagal dimuat dari sumbernya.`);
+    }
+  };
+
+  const handleDownloadUploadedTrack = (track: MusicTrack) => {
+    if (!track.file.startsWith('data:')) return;
+    const link = document.createElement('a');
+    link.href = track.file;
+    const mime = track.file.match(/^data:audio\/([^;]+)/i)?.[1]?.toLowerCase() || '';
+    const fallbackExt = mime.includes('mp4') || mime.includes('m4a')
+      ? 'm4a'
+      : mime.includes('wav')
+      ? 'wav'
+      : mime.includes('ogg')
+      ? 'ogg'
+      : mime.includes('aac')
+      ? 'aac'
+      : 'mp3';
+    const rawName = track.originalFileName || `${track.judul.replace(/[^a-z0-9-_]+/gi, '_')}.${fallbackExt}`;
+    link.download = rawName;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+  };
+
+  const handleSyncRemotePlaylist = async () => {
+    setFeedback(null);
+    if (!remoteUrlInput.trim()) {
+      setFeedback({ type: 'err', text: 'Masukkan URL JSON playlist online terlebih dahulu.' });
+      return;
+    }
+    setSyncBusy(true);
+    try {
+      const synced = await syncRemotePlaylistTracks(remoteUrlInput.trim());
+      const nextState = await savePlaylistState({
+        ...playlistState,
+        remotePlaylistUrl: remoteUrlInput.trim(),
+      });
+      setPlaylistState(nextState);
+      await fetchCustomMedia();
+      onMediaUpdated();
+      setFeedback({
+        type: 'ok',
+        text: `Berhasil menyinkronkan ${synced.length} lagu online ke aplikasi.`,
+      });
+    } catch (err) {
+      setFeedback({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Gagal menyinkronkan playlist online.',
+      });
+    } finally {
+      setSyncBusy(false);
+    }
+  };
+
+  const handleExportPlaylistJson = () => {
+    const exportPayload = {
+      tracks: managedPlaylist.allTracks
+        .filter((t) => !t.file.startsWith('data:'))
+        .map((t) => ({
+          id: t.id,
+          judul: t.judul,
+          artis: t.artis,
+          file: t.file,
+          enabled: t.enabled !== false,
+        })),
+    };
+    const blob = new Blob([JSON.stringify(exportPayload, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'playlist-semesta-amalia.json';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
   };
 
   const handleUpdateGatePw = async (e: FormEvent) => {
@@ -595,8 +1085,104 @@ export function AdminPanelPage({ onBack, onMediaUpdated }: AdminPanelPageProps) 
           {/* TAB 2: MUSIK */}
           {tab === 'musik' && (
             <div className="space-y-4">
+              {/* Sinkronisasi Cloud Browser <-> APK Android */}
+              <div className="surface-panel rounded-2xl p-4 sm:p-5 space-y-3 border border-white/15">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    {isOnline ? (
+                      <Cloud className="w-4 h-4 text-emerald-300" />
+                    ) : (
+                      <CloudOff className="w-4 h-4 text-amber-300" />
+                    )}
+                    <h3 className="text-sm font-semibold">
+                      Sinkronisasi Cloud (Browser → Aplikasi APK)
+                    </h3>
+                  </div>
+                  <span
+                    className={`px-2.5 py-0.5 rounded-full text-[10px] font-semibold ${
+                      isOnline
+                        ? 'bg-emerald-500/20 text-emerald-200 border border-emerald-400/30'
+                        : 'bg-amber-500/20 text-amber-200 border border-amber-400/30'
+                    }`}
+                  >
+                    {isOnline ? 'Online · Wi-Fi/Data Aktif' : 'Offline · Memakai Cache Lokal'}
+                  </span>
+                </div>
+
+                <p className="text-[11px] leading-relaxed" style={{ color: 'var(--theme-text-muted)' }}>
+                  Lagu yang dikirim ke Cloud dari browser akan otomatis terunduh ke aplikasi Android (APK) saat Wi-Fi atau data aktif, lalu tetap bisa diputar secara offline di HP.
+                </p>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  {isAuthorizedCloudAdmin(cloudUser) ? (
+                    <>
+                      <button
+                        type="button"
+                        disabled={cloudBusy || !isOnline}
+                        onClick={() => void handlePushAllToCloud()}
+                        className="min-h-[38px] px-3.5 rounded-xl btn-accent text-xs font-semibold flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                      >
+                        <Upload className="w-3.5 h-3.5" />
+                        <span>
+                          {cloudBusy ? 'Mengirim...' : 'Kirim Semua Lagu Browser ke Cloud'}
+                        </span>
+                      </button>
+
+                      <button
+                        type="button"
+                        disabled={cloudBusy || !isOnline}
+                        onClick={() => void handlePullFromCloud()}
+                        className="min-h-[38px] px-3.5 rounded-xl bg-white/10 hover:bg-white/16 text-xs font-medium flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                      >
+                        <RefreshCw className={`w-3.5 h-3.5 ${cloudBusy ? 'animate-spin' : ''}`} />
+                        <span>Ambil dari Cloud</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => void handleDisconnectCloudAdmin()}
+                        className="min-h-[38px] px-3 rounded-xl bg-white/8 hover:bg-white/14 text-[11px] flex items-center gap-1 cursor-pointer ml-auto"
+                      >
+                        <LogOut className="w-3.5 h-3.5" />
+                        <span>Putuskan ({cloudUser?.email})</span>
+                      </button>
+                    </>
+                  ) : (
+                    <>
+                      <button
+                        type="button"
+                        disabled={cloudBusy || !isOnline}
+                        onClick={() => void handleConnectCloudAdmin()}
+                        className="min-h-[38px] px-3.5 rounded-xl btn-accent text-xs font-semibold flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                      >
+                        <Cloud className="w-3.5 h-3.5" />
+                        <span>
+                          {cloudBusy ? 'Menghubungkan...' : `Hubungkan Google Admin (${ADMIN_CLOUD_EMAIL})`}
+                        </span>
+                      </button>
+
+                      <button
+                        type="button"
+                        disabled={cloudBusy || !isOnline}
+                        onClick={() => void handlePullFromCloud()}
+                        className="min-h-[38px] px-3.5 rounded-xl bg-white/10 hover:bg-white/16 text-xs font-medium flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                      >
+                        <RefreshCw className={`w-3.5 h-3.5 ${cloudBusy ? 'animate-spin' : ''}`} />
+                        <span>Ambil Lagu dari Cloud</span>
+                      </button>
+                    </>
+                  )}
+                </div>
+              </div>
+
+              {/* Tambah Musik / Upload MP3 */}
               <form onSubmit={handleAddMusic} className="surface-panel rounded-2xl p-5 space-y-4">
-                <h3 className="font-display text-2xl font-semibold">Tambah Lagu ke Ruang Musik</h3>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h3 className="font-display text-2xl font-semibold">Tambah Musik</h3>
+                  <span className="text-[11px] px-2.5 py-1 rounded-lg bg-white/10" style={{ color: 'var(--theme-text-muted)' }}>
+                    Permanen di perangkat
+                  </span>
+                </div>
 
                 <div className="flex gap-2">
                   <button
@@ -607,7 +1193,7 @@ export function AdminPanelPage({ onBack, onMediaUpdated }: AdminPanelPageProps) 
                     }`}
                   >
                     <Upload className="w-3.5 h-3.5" />
-                    <span>Upload Audio (≤ 12 MB)</span>
+                    <span>Upload MP3 (≤ 12 MB)</span>
                   </button>
                   <button
                     type="button"
@@ -617,7 +1203,7 @@ export function AdminPanelPage({ onBack, onMediaUpdated }: AdminPanelPageProps) 
                     }`}
                   >
                     <Link2 className="w-3.5 h-3.5" />
-                    <span>Pakai URL</span>
+                    <span>URL Online</span>
                   </button>
                 </div>
 
@@ -630,7 +1216,7 @@ export function AdminPanelPage({ onBack, onMediaUpdated }: AdminPanelPageProps) 
                       type="text"
                       value={musicJudul}
                       onChange={(e) => setMusicJudul(e.target.value)}
-                      placeholder="Contoh: Perfect"
+                      placeholder="Contoh: Lagu Pilihan Kita"
                       className="w-full min-h-[42px] px-3.5 rounded-xl bg-black/35 border border-white/15 text-sm outline-none focus:border-[var(--theme-accent)]"
                     />
                   </div>
@@ -642,15 +1228,15 @@ export function AdminPanelPage({ onBack, onMediaUpdated }: AdminPanelPageProps) 
                       type="text"
                       value={musicArtis}
                       onChange={(e) => setMusicArtis(e.target.value)}
-                      placeholder="Contoh: Ed Sheeran"
+                      placeholder="Contoh: Nama Penyanyi"
                       className="w-full min-h-[42px] px-3.5 rounded-xl bg-black/35 border border-white/15 text-sm outline-none focus:border-[var(--theme-accent)]"
                     />
                   </div>
                 </div>
 
                 {musicSource === 'file' ? (
-                  <div key="music-source-file">
-                    <label className="block text-xs mb-1" style={{ color: 'var(--theme-text-muted)' }}>
+                  <div key="music-source-file" className="space-y-1.5">
+                    <label className="block text-xs" style={{ color: 'var(--theme-text-muted)' }}>
                       File Audio (MP3, M4A, WAV, OGG, WebM · maksimal 12 MB)
                     </label>
                     <input
@@ -660,11 +1246,14 @@ export function AdminPanelPage({ onBack, onMediaUpdated }: AdminPanelPageProps) 
                       onChange={(e) => setMusicFile(e.target.files?.[0] || null)}
                       className="w-full text-xs file:mr-3 file:px-3 file:py-2 file:rounded-lg file:border-0 file:bg-white/15 file:text-white file:cursor-pointer"
                     />
+                    <p className="text-[11px] leading-relaxed" style={{ color: 'var(--theme-text-muted)' }}>
+                      File disimpan permanen di perangkat ini dan otomatis dikirim ke Cloud (≤ 8 MB) saat akun Google Admin terhubung agar langsung terbawa ke APK saat online. Untuk dibundel langsung di file APK, salin MP3 ke folder <span className="font-mono">public/music/</span> di GitHub.
+                    </p>
                   </div>
                 ) : (
-                  <div key="music-source-url">
-                    <label className="block text-xs mb-1" style={{ color: 'var(--theme-text-muted)' }}>
-                      URL File Audio (https://... .mp3)
+                  <div key="music-source-url" className="space-y-1.5">
+                    <label className="block text-xs" style={{ color: 'var(--theme-text-muted)' }}>
+                      URL Streaming Audio (https://... .mp3)
                     </label>
                     <input
                       key="music-url-input"
@@ -674,8 +1263,21 @@ export function AdminPanelPage({ onBack, onMediaUpdated }: AdminPanelPageProps) 
                       placeholder="https://example.com/lagu.mp3"
                       className="w-full min-h-[42px] px-3.5 rounded-xl bg-black/35 border border-white/15 text-sm outline-none focus:border-[var(--theme-accent)]"
                     />
+                    <p className="text-[11px] leading-relaxed" style={{ color: 'var(--theme-text-muted)' }}>
+                      Musik online bisa diputar di aplikasi APK yang sudah terpasang tanpa perlu rebuild APK.
+                    </p>
                   </div>
                 )}
+
+                <label className="flex items-center gap-2 text-xs cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={musicAsDefault}
+                    onChange={(e) => setMusicAsDefault(e.target.checked)}
+                    className="accent-[var(--theme-accent)] w-4 h-4 rounded"
+                  />
+                  <span>Jadikan lagu default saat musik mulai diputar</span>
+                </label>
 
                 <button
                   type="submit"
@@ -683,44 +1285,289 @@ export function AdminPanelPage({ onBack, onMediaUpdated }: AdminPanelPageProps) 
                   className="min-h-[44px] px-5 rounded-xl btn-accent text-xs font-semibold flex items-center gap-2 cursor-pointer disabled:opacity-60"
                 >
                   <Plus className="w-4 h-4" />
-                  <span>{musicBusy ? 'Menyimpan...' : 'Simpan Lagu ke Perangkat'}</span>
+                  <span>{musicBusy ? 'Menyimpan...' : 'Tambah ke Playlist'}</span>
                 </button>
               </form>
 
-              <div className="surface-panel rounded-2xl p-4 space-y-3">
-                <h4 className="text-sm font-semibold">Daftar Lagu Tersimpan ({tracks.length})</h4>
-                {tracks.length === 0 ? (
-                  <p className="text-xs" style={{ color: 'var(--theme-text-muted)' }}>
-                    Belum ada lagu. Tambahkan lagu lewat formulir di atas agar muncul di Ruang Musik.
-                  </p>
-                ) : (
-                  <div className="space-y-2">
-                    {tracks.map((t) => (
-                      <div
-                        key={t.id}
-                        className="flex items-center gap-3 p-3 rounded-xl bg-black/25 border border-white/10"
+              {/* Kelola Playlist, Urutan, Aktif/Nonaktif, Default, Edit & Preview */}
+              <div className="surface-panel rounded-2xl p-4 sm:p-5 space-y-3.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h4 className="text-sm font-semibold">
+                      Kelola Playlist ({managedPlaylist.allTracks.length} lagu · {managedPlaylist.playableTracks.length} aktif)
+                    </h4>
+                    <p className="text-[11px]" style={{ color: 'var(--theme-text-muted)' }}>
+                      Atur urutan, edit nama, aktif/nonaktif, jadikan default, preview, atau hapus permanen.
+                    </p>
+                  </div>
+
+                  <button
+                    type="button"
+                    disabled={savingPlaylist}
+                    onClick={() => void handleSavePlaylistChanges()}
+                    className={`min-h-[40px] px-4 rounded-xl text-xs font-semibold flex items-center gap-1.5 cursor-pointer disabled:opacity-60 ${
+                      playlistDirty ? 'btn-accent shadow-lg' : 'bg-white/12 hover:bg-white/18'
+                    }`}
+                  >
+                    <Save className="w-3.5 h-3.5" />
+                    <span>
+                      {savingPlaylist
+                        ? 'Menyimpan...'
+                        : playlistDirty
+                        ? 'Simpan Perubahan Playlist *'
+                        : 'Simpan Perubahan Playlist'}
+                    </span>
+                  </button>
+                </div>
+
+                {previewStatus && (
+                  <div className="rounded-xl px-3.5 py-2 text-xs bg-white/10 border border-white/15 flex items-center justify-between gap-2">
+                    <span className="truncate">{previewStatus}</span>
+                    {previewTrackId && (
+                      <button
+                        type="button"
+                        onClick={stopPreview}
+                        className="text-[11px] underline shrink-0 cursor-pointer"
                       >
-                        <div className="w-10 h-10 rounded-lg bg-white/10 flex items-center justify-center shrink-0">
-                          <Music className="w-4 h-4" style={{ color: 'var(--theme-accent)' }} />
-                        </div>
-                        <div className="min-w-0 flex-1">
-                          <p className="text-sm font-medium truncate">{t.judul}</p>
-                          <p className="text-[11px] truncate" style={{ color: 'var(--theme-text-muted)' }}>
-                            {t.artis}
-                          </p>
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() => void handleDeleteMusic(t.id, t.judul)}
-                          className="min-h-[38px] min-w-[38px] rounded-xl bg-rose-500/20 hover:bg-rose-500/35 text-rose-200 flex items-center justify-center shrink-0 cursor-pointer"
-                          aria-label={`Hapus ${t.judul}`}
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
-                      </div>
-                    ))}
+                        Hentikan
+                      </button>
+                    )}
                   </div>
                 )}
+
+                {managedPlaylist.allTracks.length === 0 ? (
+                  <div className="rounded-xl bg-black/25 border border-white/10 p-4 text-xs leading-relaxed space-y-1.5" style={{ color: 'var(--theme-text-muted)' }}>
+                    <p className="font-medium text-white/90">Belum ada musik di playlist saat ini.</p>
+                    <p>
+                      Jika kamu menambahkan lagu dari formulir di atas, lagu langsung tersimpan di perangkat ini. Untuk musik lokal yang ikut dibundel ke semua APK, taruh file MP3 ke folder <span className="font-mono">public/music/</span> di GitHub sebelum build APK.
+                    </p>
+                  </div>
+                ) : (
+                  <div className="space-y-2.5">
+                    {managedPlaylist.allTracks.map((t, idx) => {
+                      const info = describeTrackLocation(t);
+                      const isActive = t.enabled !== false;
+                      const isDefault = Boolean(t.isDefault);
+                      const isPreviewing = previewTrackId === t.id;
+                      const isEditing = editingTrackId === t.id;
+
+                      return (
+                        <div
+                          key={t.id}
+                          className={`rounded-xl p-3 bg-black/30 border transition-colors space-y-2.5 ${
+                            isActive ? 'border-white/12' : 'border-white/8 opacity-75'
+                          }`}
+                        >
+                          {isEditing ? (
+                            <div className="space-y-2">
+                              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                                <input
+                                  type="text"
+                                  value={editJudul}
+                                  onChange={(e) => setEditJudul(e.target.value)}
+                                  placeholder="Judul lagu"
+                                  className="w-full min-h-[38px] px-3 rounded-lg bg-black/45 border border-white/20 text-xs outline-none focus:border-[var(--theme-accent)]"
+                                />
+                                <input
+                                  type="text"
+                                  value={editArtis}
+                                  onChange={(e) => setEditArtis(e.target.value)}
+                                  placeholder="Nama artis"
+                                  className="w-full min-h-[38px] px-3 rounded-lg bg-black/45 border border-white/20 text-xs outline-none focus:border-[var(--theme-accent)]"
+                                />
+                              </div>
+                              <div className="flex items-center gap-2">
+                                <button
+                                  type="button"
+                                  onClick={() => handleApplyEditTrack(t.id)}
+                                  className="min-h-[34px] px-3 rounded-lg btn-accent text-xs font-medium flex items-center gap-1 cursor-pointer"
+                                >
+                                  <Check className="w-3.5 h-3.5" />
+                                  <span>Terapkan</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setEditingTrackId(null)}
+                                  className="min-h-[34px] px-3 rounded-lg bg-white/10 text-xs flex items-center gap-1 cursor-pointer"
+                                >
+                                  <X className="w-3.5 h-3.5" />
+                                  <span>Batal</span>
+                                </button>
+                              </div>
+                            </div>
+                          ) : (
+                            <div className="flex items-start justify-between gap-2.5">
+                              <div className="min-w-0 flex-1 space-y-1">
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <span className="text-[11px] font-mono opacity-70">#{idx + 1}</span>
+                                  <p className="text-sm font-semibold truncate">{t.judul}</p>
+                                  {isDefault && (
+                                    <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-amber-400/20 text-amber-200 border border-amber-300/30">
+                                      Default
+                                    </span>
+                                  )}
+                                  <span
+                                    className={`px-2 py-0.5 rounded-full text-[10px] font-medium ${
+                                      isActive
+                                        ? 'bg-emerald-500/20 text-emerald-200 border border-emerald-400/30'
+                                        : 'bg-zinc-500/25 text-zinc-300 border border-zinc-400/25'
+                                    }`}
+                                  >
+                                    {isActive ? 'Aktif' : 'Nonaktif'}
+                                  </span>
+                                  <span className="px-2 py-0.5 rounded-full text-[10px] bg-white/10 text-white/80">
+                                    {info.badge}
+                                  </span>
+                                </div>
+
+                                <p className="text-[11px] truncate" style={{ color: 'var(--theme-text-muted)' }}>
+                                  {t.artis || 'Musik Semesta Amalia'}
+                                </p>
+                                <p className="text-[10px] font-mono truncate opacity-75">
+                                  Lokasi: {info.location}
+                                </p>
+                              </div>
+                            </div>
+                          )}
+
+                          {/* Tombol Aksi Lengkap */}
+                          <div className="flex flex-wrap items-center gap-1.5 pt-1 border-t border-white/8">
+                            <button
+                              type="button"
+                              onClick={() => void handleTogglePreview(t)}
+                              className={`min-h-[34px] px-2.5 rounded-lg text-[11px] font-medium flex items-center gap-1 cursor-pointer ${
+                                isPreviewing ? 'btn-accent' : 'bg-white/10 hover:bg-white/16'
+                              }`}
+                              aria-label={isPreviewing ? `Hentikan preview ${t.judul}` : `Putar preview ${t.judul}`}
+                            >
+                              {isPreviewing ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
+                              <span>{isPreviewing ? 'Jeda Preview' : 'Preview'}</span>
+                            </button>
+
+                            <button
+                              type="button"
+                              onClick={() => handleStartEditTrack(t)}
+                              className="min-h-[34px] px-2.5 rounded-lg bg-white/10 hover:bg-white/16 text-[11px] flex items-center gap-1 cursor-pointer"
+                              aria-label={`Edit ${t.judul}`}
+                            >
+                              <Edit3 className="w-3.5 h-3.5" />
+                              <span>Edit</span>
+                            </button>
+
+                            <button
+                              type="button"
+                              onClick={() => handleToggleTrackEnabled(t)}
+                              className={`min-h-[34px] px-2.5 rounded-lg text-[11px] flex items-center gap-1 cursor-pointer ${
+                                isActive ? 'bg-white/10 hover:bg-white/16' : 'bg-amber-500/20 text-amber-200'
+                              }`}
+                            >
+                              <Power className="w-3.5 h-3.5" />
+                              <span>{isActive ? 'Nonaktifkan' : 'Aktifkan'}</span>
+                            </button>
+
+                            <button
+                              type="button"
+                              onClick={() => handleSetDefaultTrack(t)}
+                              disabled={isDefault}
+                              className={`min-h-[34px] px-2.5 rounded-lg text-[11px] flex items-center gap-1 cursor-pointer disabled:opacity-60 ${
+                                isDefault ? 'bg-amber-400/25 text-amber-100' : 'bg-white/10 hover:bg-white/16'
+                              }`}
+                            >
+                              <Star className="w-3.5 h-3.5" />
+                              <span>{isDefault ? 'Default' : 'Set Default'}</span>
+                            </button>
+
+                            <button
+                              type="button"
+                              disabled={idx === 0}
+                              onClick={() => handleMoveTrack(idx, -1)}
+                              className="min-h-[34px] min-w-[34px] rounded-lg bg-white/10 hover:bg-white/16 flex items-center justify-center cursor-pointer disabled:opacity-35"
+                              aria-label={`Naikkan urutan ${t.judul}`}
+                              title="Naikkan urutan"
+                            >
+                              <ArrowUp className="w-3.5 h-3.5" />
+                            </button>
+
+                            <button
+                              type="button"
+                              disabled={idx === managedPlaylist.allTracks.length - 1}
+                              onClick={() => handleMoveTrack(idx, 1)}
+                              className="min-h-[34px] min-w-[34px] rounded-lg bg-white/10 hover:bg-white/16 flex items-center justify-center cursor-pointer disabled:opacity-35"
+                              aria-label={`Turunkan urutan ${t.judul}`}
+                              title="Turunkan urutan"
+                            >
+                              <ArrowDown className="w-3.5 h-3.5" />
+                            </button>
+
+                            {t.file.startsWith('data:') && (
+                              <button
+                                type="button"
+                                onClick={() => handleDownloadUploadedTrack(t)}
+                                className="min-h-[34px] px-2.5 rounded-lg bg-white/10 hover:bg-white/16 text-[11px] flex items-center gap-1 cursor-pointer"
+                                title="Unduh MP3 untuk disalin ke public/music/ di GitHub"
+                              >
+                                <Download className="w-3.5 h-3.5" />
+                                <span>Unduh MP3</span>
+                              </button>
+                            )}
+
+                            <button
+                              type="button"
+                              onClick={() => void handleDeleteMusic(t)}
+                              className="min-h-[34px] px-2.5 rounded-lg bg-rose-500/20 hover:bg-rose-500/35 text-rose-200 text-[11px] flex items-center gap-1 cursor-pointer ml-auto"
+                              aria-label={`Hapus ${t.judul}`}
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                              <span>Hapus</span>
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
+              {/* Playlist Online Sync (Gratis, tanpa rebuild APK) */}
+              <div className="surface-panel rounded-2xl p-4 sm:p-5 space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <RefreshCw className="w-4 h-4" style={{ color: 'var(--theme-accent)' }} />
+                    <h4 className="text-sm font-semibold">Sinkronisasi Playlist Online (Tanpa Rebuild APK)</h4>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleExportPlaylistJson}
+                    className="min-h-[34px] px-3 rounded-lg bg-white/10 hover:bg-white/16 text-[11px] flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    <span>Ekspor JSON</span>
+                  </button>
+                </div>
+                <p className="text-[11px] leading-relaxed" style={{ color: 'var(--theme-text-muted)' }}>
+                  Tempel URL file JSON playlist gratis (mis. GitHub Raw atau Gist) agar aplikasi APK yang sudah terpasang bisa mengambil lagu URL terbaru tanpa build ulang.
+                </p>
+                <div className="flex flex-col sm:flex-row gap-2">
+                  <input
+                    type="url"
+                    value={remoteUrlInput}
+                    onChange={(e) => {
+                      setRemoteUrlInput(e.target.value);
+                      setPlaylistDirty(true);
+                    }}
+                    placeholder="https://raw.githubusercontent.com/.../playlist.json"
+                    className="flex-1 min-h-[42px] px-3.5 rounded-xl bg-black/35 border border-white/15 text-xs outline-none focus:border-[var(--theme-accent)]"
+                  />
+                  <button
+                    type="button"
+                    disabled={syncBusy}
+                    onClick={() => void handleSyncRemotePlaylist()}
+                    className="min-h-[42px] px-4 rounded-xl btn-accent text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-60"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${syncBusy ? 'animate-spin' : ''}`} />
+                    <span>{syncBusy ? 'Menyinkronkan...' : 'Sinkronkan'}</span>
+                  </button>
+                </div>
               </div>
             </div>
           )}

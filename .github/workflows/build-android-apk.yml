@@ -25,27 +25,101 @@ jobs:
       - name: Install dependencies (strict lockfile)
         run: npm ci
 
-      - name: Check music assets in repository
+      - name: Pre-build audit of music sources & config.js
         id: check_music
         run: |
           mkdir -p public/music
-          # Jika ada MP3 di folder dengan huruf besar/kecil berbeda (mis. public/MUSIC atau music/), salin ke public/music
-          find . -maxdepth 3 -iname '*.mp3' ! -path './node_modules/*' ! -path './dist/*' ! -path './android/*' ! -path './public/music/*' -print0 | while IFS= read -r -d '' f; do
+          # Jika ada file audio di folder dengan variasi huruf besar/kecil (mis. public/MUSIC atau music/), salin ke public/music
+          find . -maxdepth 4 -type f \( -iname '*.mp3' -o -iname '*.m4a' -o -iname '*.wav' -o -iname '*.ogg' -o -iname '*.aac' \) \
+            ! -path './node_modules/*' ! -path './dist/*' ! -path './android/*' ! -path './public/music/*' -print0 | while IFS= read -r -d '' f; do
             base="$(basename "$f")"
             if [ ! -f "public/music/$base" ]; then
               cp "$f" "public/music/$base"
             fi
           done
-          echo "=== Isi public/music ==="
+
+          echo "=== Daftar isi public/music (mengabaikan README.txt sebagai file audio) ==="
           ls -la public/music || true
-          MP3_COUNT=$(find public/music -maxdepth 1 -type f -iname '*.mp3' | wc -l | tr -d ' ')
-          echo "mp3_count=$MP3_COUNT" >> "$GITHUB_OUTPUT"
-          echo "Jumlah MP3 ditemukan di repo: $MP3_COUNT"
+
+          AUDIO_COUNT=0
+          EMPTY_FILES=0
+          while IFS= read -r -d '' audio_file; do
+            size_bytes=$(wc -c < "$audio_file" | tr -d ' ')
+            echo " - Audio ditemukan: $audio_file (${size_bytes} bytes)"
+            if [ "$size_bytes" -le 0 ]; then
+              echo "ERROR: File audio kosong (0 byte): $audio_file"
+              EMPTY_FILES=$((EMPTY_FILES + 1))
+            fi
+            AUDIO_COUNT=$((AUDIO_COUNT + 1))
+          done < <(find public/music -maxdepth 1 -type f \( -iname '*.mp3' -o -iname '*.m4a' -o -iname '*.wav' -o -iname '*.ogg' -o -iname '*.aac' \) -print0)
+
+          if [ "$EMPTY_FILES" -gt 0 ]; then
+            echo "ERROR: Ditemukan $EMPTY_FILES file audio korup / 0 byte di public/music/."
+            exit 1
+          fi
+
+          # Audit MUSIK_LIST pada config.js terhadap file nyata di public/music/
+          CONFIG_LOCAL_COUNT=$(node --input-type=module -e '
+            import fs from "node:fs";
+            import path from "node:path";
+            import { MUSIK_LIST } from "./config.js";
+
+            const dir = path.resolve("public/music");
+            const diskFiles = fs.existsSync(dir)
+              ? fs.readdirSync(dir, { withFileTypes: true })
+                  .filter((d) => d.isFile() && /\.(mp3|m4a|wav|ogg|aac)$/i.test(d.name))
+                  .map((d) => d.name)
+              : [];
+            const lowerDisk = new Set(diskFiles.map((f) => f.toLowerCase()));
+
+            const list = Array.isArray(MUSIK_LIST) ? MUSIK_LIST : [];
+            let localCount = 0;
+            let remoteCount = 0;
+            const missingLocal = [];
+
+            for (const item of list) {
+              const raw = typeof item?.file === "string" ? item.file.trim() : "";
+              if (!raw) continue;
+              if (/^https?:\/\//i.test(raw)) {
+                remoteCount++;
+                console.error(` - config.js URL eksternal: ${item?.judul || "(tanpa judul)"} -> ${raw}`);
+              } else if (!/^data:/i.test(raw)) {
+                localCount++;
+                const fileName = raw.replace(/\\/g, "/").replace(/^\.?\//, "").replace(/^public\/music\//i, "").replace(/^music\//i, "").split("/").pop() || "";
+                if (!lowerDisk.has(fileName.toLowerCase())) {
+                  missingLocal.push(raw);
+                } else {
+                  console.error(` - config.js file lokal cocok: ${item?.judul || fileName} -> public/music/${fileName}`);
+                }
+              }
+            }
+
+            console.error(`Ringkasan config.js: ${localCount} lagu lokal, ${remoteCount} URL eksternal.`);
+            if (missingLocal.length > 0) {
+              console.error("ERROR: Lagu lokal di config.js tidak ditemukan di public/music/:", missingLocal.join(", "));
+              process.exit(1);
+            }
+            process.stdout.write(String(localCount));
+          ')
+
+          echo "audio_count=$AUDIO_COUNT" >> "$GITHUB_OUTPUT"
+          echo "config_local_count=$CONFIG_LOCAL_COUNT" >> "$GITHUB_OUTPUT"
+          echo "Total file audio lokal di repo: $AUDIO_COUNT (direferensikan di config.js: $CONFIG_LOCAL_COUNT)"
 
       - name: Build production web bundle
         env:
           VITE_API_BASE_URL: ${{ vars.API_BASE_URL || secrets.API_BASE_URL || '' }}
-        run: npm run build
+        run: |
+          npm run build
+          test -f dist/index.html
+          echo "=== Isi dist/music setelah Vite build ==="
+          ls -la dist/music || true
+          DIST_AUDIO_COUNT=$(find dist/music -maxdepth 1 -type f \( -iname '*.mp3' -o -iname '*.m4a' -o -iname '*.wav' -o -iname '*.ogg' -o -iname '*.aac' \) 2>/dev/null | wc -l | tr -d ' ')
+          echo "Jumlah audio di dist/music: $DIST_AUDIO_COUNT"
+          if [ "${{ steps.check_music.outputs.audio_count }}" -gt 0 ] && [ "$DIST_AUDIO_COUNT" -eq 0 ]; then
+            echo "ERROR: File audio ada di public/music/ tetapi tidak masuk ke dist/music/ setelah npm run build."
+            exit 1
+          fi
 
       - name: Setup Java 21 (Temurin)
         uses: actions/setup-java@v4
@@ -92,8 +166,18 @@ jobs:
             done
           fi
 
-      - name: Sync web build into Android project
-        run: npx cap sync android
+      - name: Sync web build into Android project & verify assets
+        run: |
+          npx cap sync android
+          test -f android/app/src/main/assets/public/index.html
+          echo "=== Isi android/app/src/main/assets/public/music ==="
+          ls -la android/app/src/main/assets/public/music || true
+          ANDROID_AUDIO_COUNT=$(find android/app/src/main/assets/public/music -maxdepth 1 -type f \( -iname '*.mp3' -o -iname '*.m4a' -o -iname '*.wav' -o -iname '*.ogg' -o -iname '*.aac' \) 2>/dev/null | wc -l | tr -d ' ')
+          echo "Jumlah audio di aset Android: $ANDROID_AUDIO_COUNT"
+          if [ "${{ steps.check_music.outputs.audio_count }}" -gt 0 ] && [ "$ANDROID_AUDIO_COUNT" -eq 0 ]; then
+            echo "ERROR: npx cap sync android gagal menyalin file audio ke android/app/src/main/assets/public/music/."
+            exit 1
+          fi
 
       - name: Build debug APK with Gradle
         working-directory: android
@@ -103,30 +187,45 @@ jobs:
           test -f app/build/outputs/apk/debug/app-debug.apk
           ls -lh app/build/outputs/apk/debug/app-debug.apk
 
-      - name: Verify MP3 files inside APK
+      - name: Verify bundled audio & web assets inside APK
         env:
-          REPO_MP3_COUNT: ${{ steps.check_music.outputs.mp3_count }}
+          REPO_AUDIO_COUNT: ${{ steps.check_music.outputs.audio_count }}
+          CONFIG_LOCAL_COUNT: ${{ steps.check_music.outputs.config_local_count }}
         run: |
           APK_PATH="android/app/build/outputs/apk/debug/app-debug.apk"
-          echo "=== MP3 files inside APK ($APK_PATH) ==="
-          python3 - "$APK_PATH" "$REPO_MP3_COUNT" <<'PY'
+          echo "=== Inspecting audio & web entry inside APK ($APK_PATH) ==="
+          python3 - "$APK_PATH" "$REPO_AUDIO_COUNT" "$CONFIG_LOCAL_COUNT" <<'PY'
           import sys, zipfile
 
           apk_path = sys.argv[1]
           repo_count = int(sys.argv[2] or '0')
+          config_local_count = int(sys.argv[3] or '0')
+          audio_exts = ('.mp3', '.m4a', '.wav', '.ogg', '.aac')
+
           with zipfile.ZipFile(apk_path, 'r') as zf:
-              mp3s = [
-                  info for info in zf.infolist()
-                  if info.filename.startswith('assets/public/') and info.filename.lower().endswith('.mp3')
-              ]
-              for info in mp3s:
-                  print(f' - {info.filename} ({info.file_size} bytes)')
-              print(f'Total MP3 di dalam APK: {len(mp3s)} (di repo: {repo_count})')
-              if repo_count > 0 and len(mp3s) == 0:
-                  print('ERROR: File MP3 ada di repo tetapi gagal masuk ke dalam APK!')
+              names = {info.filename: info for info in zf.infolist()}
+              if 'assets/public/index.html' not in names:
+                  print('ERROR: assets/public/index.html tidak ditemukan di dalam APK!')
                   sys.exit(1)
-              if len(mp3s) == 0:
-                  print('::warning::Belum ada file MP3 di folder public/music/ pada repository GitHub (hanya README.txt). APK tetap dibuat; upload MP3 langsung ke public/music/ di GitHub atau tambah lewat Halaman Admin.')
+
+              audios = [
+                  info for info in zf.infolist()
+                  if info.filename.startswith('assets/public/') and info.filename.lower().endswith(audio_exts)
+              ]
+              for info in audios:
+                  print(f' - {info.filename} ({info.file_size} bytes)')
+                  if info.file_size <= 0:
+                      print(f'ERROR: File audio kosong (0 byte) di dalam APK: {info.filename}')
+                      sys.exit(1)
+
+              print(f'Total audio di dalam APK: {len(audios)} (repo: {repo_count}, config.js lokal: {config_local_count})')
+
+              if (repo_count > 0 or config_local_count > 0) and len(audios) == 0:
+                  print('ERROR: File audio seharusnya dibundel tetapi tidak ditemukan di assets/public/ di dalam APK!')
+                  sys.exit(1)
+
+              if len(audios) == 0:
+                  print('::notice::Tidak ada file audio lokal di public/music/ (memakai playlist Admin perangkat / URL streaming online). APK valid dan siap dipasang.')
           PY
 
       - name: Upload ready-to-install APK artifact

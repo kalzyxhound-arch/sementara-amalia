@@ -25,13 +25,14 @@ import {
   Zap,
 } from 'lucide-react';
 import { SITE_CONFIG, THEMES } from '@/config.js';
-import type { AppSection, GalleryItem, MusicTrack, ThemeConfig } from './types';
+import type { AppSection, GalleryItem, MusicTrack, PlaylistState, ThemeConfig } from './types';
 import {
   createLocalSessionToken,
   updateGatePassword,
   verifyGatePassword,
 } from './lib/localAuth';
-import { loadLocalMedia } from './lib/localMediaStore';
+import { DEFAULT_PLAYLIST_STATE, loadLocalMedia } from './lib/localMediaStore';
+import { pullCloudMusicToLocal, subscribeCloudMusicUpdates } from './lib/cloudMusicSync';
 import { GateScreen } from './components/GateScreen';
 import { AnimeCompanion4D } from './components/AnimeCompanion4D';
 import { FloatingCodeUniverse3D } from './components/FloatingCodeUniverse3D';
@@ -156,12 +157,14 @@ export default function App() {
 
   const [extraPhotos, setExtraPhotos] = useState<GalleryItem[]>([]);
   const [extraTracks, setExtraTracks] = useState<MusicTrack[]>([]);
+  const [playlistState, setPlaylistState] = useState<PlaylistState>(DEFAULT_PLAYLIST_STATE);
 
   const refreshMedia = useCallback(async () => {
     try {
       const data = await loadLocalMedia();
       setExtraPhotos(data.photos);
       setExtraTracks(data.tracks);
+      setPlaylistState(data.playlistState);
     } catch {
       // Abaikan jika penyimpanan lokal belum siap
     }
@@ -169,9 +172,20 @@ export default function App() {
 
   useEffect(() => {
     void refreshMedia();
+    void pullCloudMusicToLocal()
+      .then((res) => {
+        if (res.changed) void refreshMedia();
+      })
+      .catch(() => {
+        // Mode offline tetap berjalan normal tanpa gangguan
+      });
+    const unsubscribe = subscribeCloudMusicUpdates(() => {
+      void refreshMedia();
+    });
+    return () => unsubscribe();
   }, [refreshMedia]);
 
-  const music = useMusicPlayer(extraTracks);
+  const music = useMusicPlayer(extraTracks, playlistState);
 
   const theme = useMemo(
     () => themes.find((t) => t.id === themeId) || themes[0],
@@ -235,7 +249,7 @@ export default function App() {
       }
     }
     const hasTracks = music.tracks.length > 0;
-    const ok = hasTracks ? await music.playTrackFromGesture(0) : false;
+    const ok = hasTracks ? await music.playTrackFromGesture(music.defaultTrackIndex) : false;
     setShowReadingPopup(false);
     setDockOpen(true);
     setStage('app');

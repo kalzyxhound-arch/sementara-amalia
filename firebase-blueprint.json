@@ -1,0 +1,212 @@
+{
+  "entities": {
+    "AdminUser": {
+      "title": "AdminUser",
+      "description": "Authorized admin record keyed by Firebase Auth UID.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "role": {
+          "type": "string",
+          "enum": ["admin"]
+        }
+      },
+      "required": ["uid", "role"]
+    },
+    "CloudMusicTrack": {
+      "title": "CloudMusicTrack",
+      "description": "Synchronized music track metadata shared between web Admin and Android APK.",
+      "type": "object",
+      "properties": {
+        "schemaVersion": {
+          "type": "integer",
+          "description": "Schema version, must equal 1."
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "judul": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "artis": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "sourceType": {
+          "type": "string",
+          "enum": ["apk-local", "device-upload", "online-url", "online-sync"]
+        },
+        "file": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2048
+        },
+        "chunkCount": {
+          "type": "integer"
+        },
+        "mimeType": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "originalFileName": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "sizeBytes": {
+          "type": "integer"
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "deleted": {
+          "type": "boolean"
+        },
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "schemaVersion",
+        "id",
+        "judul",
+        "artis",
+        "sourceType",
+        "file",
+        "chunkCount",
+        "mimeType",
+        "originalFileName",
+        "sizeBytes",
+        "enabled",
+        "deleted",
+        "ownerUid",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "CloudMusicChunk": {
+      "title": "CloudMusicChunk",
+      "description": "Chunk of base64/data-URL audio payload (< 550 KB per document) under a parent CloudMusicTrack.",
+      "type": "object",
+      "properties": {
+        "schemaVersion": {
+          "type": "integer"
+        },
+        "trackId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "chunkIndex": {
+          "type": "integer"
+        },
+        "data": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 550000
+        },
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "schemaVersion",
+        "trackId",
+        "chunkIndex",
+        "data",
+        "ownerUid",
+        "createdAt"
+      ]
+    },
+    "CloudPlaylistConfig": {
+      "title": "CloudPlaylistConfig",
+      "description": "Shared playlist ordering, deleted tombstones, default track ID, and remote JSON URL.",
+      "type": "object",
+      "properties": {
+        "schemaVersion": {
+          "type": "integer"
+        },
+        "order": {
+          "type": "array",
+          "description": "Ordered track IDs (max 100 items)."
+        },
+        "deletedIds": {
+          "type": "array",
+          "description": "Permanently deleted track IDs (max 100 items)."
+        },
+        "defaultTrackId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "remotePlaylistUrl": {
+          "type": "string",
+          "maxLength": 1024
+        },
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "schemaVersion",
+        "order",
+        "deletedIds",
+        "defaultTrackId",
+        "remotePlaylistUrl",
+        "ownerUid",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/admins/{adminId}": {
+      "schema": { "$ref": "#/entities/AdminUser" },
+      "description": "Admin allowlist entries keyed by Firebase Auth UID."
+    },
+    "/cloud_music_tracks/{trackId}": {
+      "schema": { "$ref": "#/entities/CloudMusicTrack" },
+      "description": "Published music track metadata readable when online and writable strictly by Admin."
+    },
+    "/cloud_music_tracks/{trackId}/chunks/{chunkId}": {
+      "schema": { "$ref": "#/entities/CloudMusicChunk" },
+      "description": "Audio payload chunks belonging to a CloudMusicTrack document."
+    },
+    "/cloud_playlist_config/{configId}": {
+      "schema": { "$ref": "#/entities/CloudPlaylistConfig" },
+      "description": "Playlist configuration document (`main`) holding track ordering, deleted IDs, and default track."
+    }
+  }
+}

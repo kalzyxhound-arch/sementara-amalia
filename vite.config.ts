@@ -10,7 +10,14 @@ function readBundledMusicFiles(): string[] {
   if (!fs.existsSync(musicDir)) return [];
   return fs
     .readdirSync(musicDir, { withFileTypes: true })
-    .filter((entry) => entry.isFile() && /\.(mp3|m4a|wav|ogg)$/i.test(entry.name))
+    .filter((entry) => {
+      if (!entry.isFile() || !/\.(mp3|m4a|wav|ogg|aac)$/i.test(entry.name)) return false;
+      try {
+        return fs.statSync(path.join(musicDir, entry.name)).size > 0;
+      } catch {
+        return false;
+      }
+    })
     .map((entry) => entry.name)
     .sort((a, b) => a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' }));
 }

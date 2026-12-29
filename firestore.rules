@@ -1,0 +1,194 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Pillar 4 Phase 4.1: Default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isAdmin() {
+      return isVerifiedUser() && (
+        request.auth.token.email == 'kalzyxhound@gmail.com' ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isValidCloudTrack(data, trackId) {
+      return data.keys().hasAll([
+          'schemaVersion', 'id', 'judul', 'artis', 'sourceType', 'file',
+          'chunkCount', 'mimeType', 'originalFileName', 'sizeBytes',
+          'enabled', 'deleted', 'ownerUid', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'schemaVersion', 'id', 'judul', 'artis', 'sourceType', 'file',
+          'chunkCount', 'mimeType', 'originalFileName', 'sizeBytes',
+          'enabled', 'deleted', 'ownerUid', 'createdAt', 'updatedAt'
+        ])
+        && data.schemaVersion == 1
+        && data.id is string && data.id == trackId && isValidId(data.id)
+        && data.judul is string && data.judul.size() >= 1 && data.judul.size() <= 80
+        && data.artis is string && data.artis.size() <= 60
+        && data.sourceType in ['apk-local', 'device-upload', 'online-url', 'online-sync']
+        && data.file is string && data.file.size() >= 1 && data.file.size() <= 2048
+        && data.chunkCount is int && data.chunkCount >= 0 && data.chunkCount <= 25
+        && data.mimeType is string && data.mimeType.size() <= 64
+        && data.originalFileName is string && data.originalFileName.size() <= 160
+        && data.sizeBytes is int && data.sizeBytes >= 0 && data.sizeBytes <= 8388608
+        && data.enabled is bool
+        && data.deleted is bool
+        && data.ownerUid is string && data.ownerUid == request.auth.uid && isValidId(data.ownerUid)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCloudChunk(data, trackId) {
+      return data.keys().hasAll(['schemaVersion', 'trackId', 'chunkIndex', 'data', 'ownerUid', 'createdAt'])
+        && data.keys().hasOnly(['schemaVersion', 'trackId', 'chunkIndex', 'data', 'ownerUid', 'createdAt'])
+        && data.schemaVersion == 1
+        && data.trackId is string && data.trackId == trackId && isValidId(data.trackId)
+        && data.chunkIndex is int && data.chunkIndex >= 0 && data.chunkIndex < 25
+        && data.data is string && data.data.size() >= 1 && data.data.size() <= 550000
+        && data.ownerUid is string && data.ownerUid == request.auth.uid && isValidId(data.ownerUid)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidIdList(listVal) {
+      return listVal is list
+        && listVal.size() <= 100
+        && (listVal.size() == 0 || (listVal[0] is string && listVal[0].size() >= 1 && listVal[0].size() <= 128));
+    }
+
+    function isValidPlaylistConfig(data) {
+      return data.keys().hasAll([
+          'schemaVersion', 'order', 'deletedIds', 'defaultTrackId',
+          'remotePlaylistUrl', 'ownerUid', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'schemaVersion', 'order', 'deletedIds', 'defaultTrackId',
+          'remotePlaylistUrl', 'ownerUid', 'updatedAt'
+        ])
+        && data.schemaVersion == 1
+        && isValidIdList(data.order)
+        && isValidIdList(data.deletedIds)
+        && data.defaultTrackId is string && data.defaultTrackId.size() <= 128
+        && data.remotePlaylistUrl is string && data.remotePlaylistUrl.size() <= 1024
+        && data.ownerUid is string && data.ownerUid == request.auth.uid && isValidId(data.ownerUid)
+        && data.updatedAt is timestamp;
+    }
+
+    // Startup connection check document (no list, no write)
+    match /test/{docId} {
+      allow get: if docId == 'connection';
+      allow list, write: if false;
+    }
+
+    // Admin list: readable only by owner UID; never self-writable from client
+    match /admins/{adminId} {
+      allow get: if isSignedIn() && isValidId(adminId) && request.auth.uid == adminId;
+      allow list, create, update, delete: if false;
+    }
+
+    // Cloud music track metadata (public non-PII catalog read; strict Admin-only write)
+    match /cloud_music_tracks/{trackId} {
+      allow get: if isValidId(trackId) && (resource == null || resource.data.schemaVersion == 1);
+      allow list: if resource.data.schemaVersion == 1;
+
+      allow create: if isAdmin()
+        && isValidId(trackId)
+        && isValidCloudTrack(incoming(), trackId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isAdmin()
+        && isValidId(trackId)
+        && isValidCloudTrack(incoming(), trackId)
+        && incoming().id == existing().id
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly(['judul', 'artis', 'enabled', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['deleted', 'enabled', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'judul', 'artis', 'sourceType', 'file', 'chunkCount',
+            'mimeType', 'originalFileName', 'sizeBytes', 'enabled', 'deleted', 'updatedAt'
+          ])
+        );
+
+      allow delete: if isAdmin() && isValidId(trackId);
+
+      // Audio payload chunks (Master Gate checks parent track existence)
+      match /chunks/{chunkId} {
+        allow get: if isValidId(trackId)
+          && isValidId(chunkId)
+          && exists(/databases/$(database)/documents/cloud_music_tracks/$(trackId))
+          && resource.data.schemaVersion == 1;
+        allow list: if isValidId(trackId) && resource.data.schemaVersion == 1;
+
+        allow create: if isAdmin()
+          && isValidId(trackId)
+          && isValidId(chunkId)
+          && isValidCloudChunk(incoming(), trackId)
+          && incoming().createdAt == request.time
+          && exists(/databases/$(database)/documents/cloud_music_tracks/$(trackId));
+
+        allow update: if isAdmin()
+          && isValidId(trackId)
+          && isValidId(chunkId)
+          && isValidCloudChunk(incoming(), trackId)
+          && incoming().trackId == existing().trackId
+          && incoming().ownerUid == existing().ownerUid
+          && incoming().createdAt == existing().createdAt
+          && incoming().diff(existing()).affectedKeys().hasOnly(['data', 'chunkIndex'])
+          && exists(/databases/$(database)/documents/cloud_music_tracks/$(trackId));
+
+        allow delete: if isAdmin() && isValidId(trackId) && isValidId(chunkId);
+      }
+    }
+
+    // Shared playlist ordering, deleted IDs, and default track
+    match /cloud_playlist_config/{configId} {
+      allow get: if isValidId(configId) && configId == 'main' && (resource == null || resource.data.schemaVersion == 1);
+      allow list: if false;
+
+      allow create: if isAdmin()
+        && isValidId(configId)
+        && configId == 'main'
+        && isValidPlaylistConfig(incoming())
+        && incoming().updatedAt == request.time;
+
+      allow update: if isAdmin()
+        && isValidId(configId)
+        && configId == 'main'
+        && isValidPlaylistConfig(incoming())
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().updatedAt == request.time
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly(['order', 'deletedIds', 'defaultTrackId', 'remotePlaylistUrl', 'updatedAt'])
+        );
+
+      allow delete: if isAdmin() && isValidId(configId) && configId == 'main';
+    }
+  }
+}
