@@ -513,11 +513,12 @@ export function AdminPanelPage({ onBack, onMediaUpdated }: AdminPanelPageProps) 
                 </div>
 
                 {photoSource === 'file' ? (
-                  <div>
+                  <div key="photo-source-file">
                     <label className="block text-xs mb-1" style={{ color: 'var(--theme-text-muted)' }}>
                       File Gambar (JPG, PNG, WebP, GIF · maksimal 4 MB)
                     </label>
                     <input
+                      key="photo-file-input"
                       type="file"
                       accept="image/jpeg,image/png,image/webp,image/gif"
                       onChange={(e) => setPhotoFile(e.target.files?.[0] || null)}
@@ -525,11 +526,12 @@ export function AdminPanelPage({ onBack, onMediaUpdated }: AdminPanelPageProps) 
                     />
                   </div>
                 ) : (
-                  <div>
+                  <div key="photo-source-url">
                     <label className="block text-xs mb-1" style={{ color: 'var(--theme-text-muted)' }}>
                       URL Gambar (https://...)
                     </label>
                     <input
+                      key="photo-url-input"
                       type="url"
                       value={photoUrl}
                       onChange={(e) => setPhotoUrl(e.target.value)}
@@ -647,11 +649,12 @@ export function AdminPanelPage({ onBack, onMediaUpdated }: AdminPanelPageProps) 
                 </div>
 
                 {musicSource === 'file' ? (
-                  <div>
+                  <div key="music-source-file">
                     <label className="block text-xs mb-1" style={{ color: 'var(--theme-text-muted)' }}>
                       File Audio (MP3, M4A, WAV, OGG, WebM · maksimal 12 MB)
                     </label>
                     <input
+                      key="music-file-input"
                       type="file"
                       accept="audio/mpeg,audio/mp3,audio/mp4,audio/x-m4a,audio/wav,audio/ogg,audio/webm"
                       onChange={(e) => setMusicFile(e.target.files?.[0] || null)}
@@ -659,11 +662,12 @@ export function AdminPanelPage({ onBack, onMediaUpdated }: AdminPanelPageProps) 
                     />
                   </div>
                 ) : (
-                  <div>
+                  <div key="music-source-url">
                     <label className="block text-xs mb-1" style={{ color: 'var(--theme-text-muted)' }}>
                       URL File Audio (https://... .mp3)
                     </label>
                     <input
+                      key="music-url-input"
                       type="url"
                       value={musicUrl}
                       onChange={(e) => setMusicUrl(e.target.value)}
@@ -684,10 +688,10 @@ export function AdminPanelPage({ onBack, onMediaUpdated }: AdminPanelPageProps) 
               </form>
 
               <div className="surface-panel rounded-2xl p-4 space-y-3">
-                <h4 className="text-sm font-semibold">Lagu Tambahan Tersimpan ({tracks.length})</h4>
+                <h4 className="text-sm font-semibold">Daftar Lagu Tersimpan ({tracks.length})</h4>
                 {tracks.length === 0 ? (
                   <p className="text-xs" style={{ color: 'var(--theme-text-muted)' }}>
-                    Belum ada lagu tambahan. Playlist bawaan dari <span className="font-mono">config.js</span> tetap tersedia.
+                    Belum ada lagu. Tambahkan lagu lewat formulir di atas agar muncul di Ruang Musik.
                   </p>
                 ) : (
                   <div className="space-y-2">

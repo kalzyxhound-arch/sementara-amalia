@@ -47,8 +47,8 @@ export default defineConfig(() => {
           ],
         },
         workbox: {
-          maximumFileSizeToCacheInBytes: 6 * 1024 * 1024,
-          globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
+          maximumFileSizeToCacheInBytes: 20 * 1024 * 1024,
+          globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2,mp3}'],
           navigateFallbackDenylist: [/^\/api/],
           runtimeCaching: [
             {
@@ -83,6 +83,19 @@ export default defineConfig(() => {
                 expiration: {
                   maxEntries: 40,
                   maxAgeSeconds: 60 * 60 * 24 * 30,
+                },
+                cacheableResponse: { statuses: [0, 200] },
+              },
+            },
+            {
+              urlPattern: /\/music\/.*\.(?:mp3|m4a|wav|ogg)$/i,
+              handler: 'CacheFirst',
+              options: {
+                cacheName: 'semesta-music-cache',
+                rangeRequests: true,
+                expiration: {
+                  maxEntries: 20,
+                  maxAgeSeconds: 60 * 60 * 24 * 90,
                 },
                 cacheableResponse: { statuses: [0, 200] },
               },

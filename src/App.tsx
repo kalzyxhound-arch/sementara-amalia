@@ -15,8 +15,13 @@ import {
   Pause,
   Play,
   Shield,
+  Shuffle,
+  SkipBack,
+  SkipForward,
   Terminal,
   TreePine,
+  Volume2,
+  VolumeX,
   Zap,
 } from 'lucide-react';
 import { SITE_CONFIG, THEMES } from '@/config.js';
@@ -72,6 +77,7 @@ const AdminPanelPage = lazy(() =>
 const THEME_KEY = 'semesta_amalia_theme_v1';
 const LITE_KEY = 'semesta_amalia_lite_v1';
 const REASONS_KEY = 'semesta_amalia_reasons_v1';
+const BOOK_LAST_PAGE_KEY = 'semesta_amalia_book_last_page_v1';
 
 const GUIDE_LINES = [
   'Halo, Amalia. Aku Bintang, pemandu AI di sini.',
@@ -131,6 +137,9 @@ export default function App() {
   });
 
   const [dockOpen, setDockOpen] = useState(true);
+  const [volumeOpen, setVolumeOpen] = useState(false);
+  const [showReadingPopup, setShowReadingPopup] = useState(false);
+  const [musicToast, setMusicToast] = useState<string | null>(null);
   const [guideLineIdx, setGuideLineIdx] = useState(0);
   const [guideReply, setGuideReply] = useState<string | null>(null);
   const [fireworkSignal, setFireworkSignal] = useState(0);
@@ -206,11 +215,42 @@ export default function App() {
     }
   }, [openedReasons]);
 
+  const getSavedBookPage = (): number => {
+    try {
+      const saved = Number(localStorage.getItem(BOOK_LAST_PAGE_KEY));
+      return Number.isFinite(saved) && saved >= 1 ? saved : 0;
+    } catch {
+      return 0;
+    }
+  };
+
+  const handleStartMusicAndRead = async () => {
+    setMusicToast(null);
+    const savedPage = getSavedBookPage();
+    if (savedPage < 1) {
+      try {
+        localStorage.setItem(BOOK_LAST_PAGE_KEY, '1');
+      } catch {
+        // ignore storage errors
+      }
+    }
+    const hasTracks = music.tracks.length > 0;
+    const ok = hasTracks ? await music.playTrackFromGesture(0) : false;
+    setShowReadingPopup(false);
+    setDockOpen(true);
+    setStage('app');
+    setSection('buku');
+    if (hasTracks && !ok) {
+      setMusicToast('Semua lagu gagal diputar, tapi bukunya tetap terbuka.');
+      window.setTimeout(() => setMusicToast(null), 6000);
+    }
+  };
+
   const handleSetup = async (password: string) => {
     await updateGatePassword(password);
     setToken(createLocalSessionToken());
     setAuthStatus({ loading: false, configured: true, envManaged: true });
-    setStage('amplop');
+    setShowReadingPopup(true);
   };
 
   const handleLogin = async (password: string) => {
@@ -219,12 +259,16 @@ export default function App() {
       throw new Error('Password belum cocok. Coba periksa lagi, ya.');
     }
     setToken(createLocalSessionToken());
-    setStage('amplop');
+    setShowReadingPopup(true);
   };
 
   const handleLogout = async () => {
+    if (music.isPlaying) music.togglePlay();
     setToken(null);
     setEnvelopeOpen(false);
+    setShowReadingPopup(false);
+    setMusicToast(null);
+    setVolumeOpen(false);
     setSection('beranda');
     setStage('password');
   };
@@ -286,7 +330,7 @@ export default function App() {
       )}
 
       {/* Stage 1 & 2: Password Gate & 3D Envelope */}
-      {!authStatus.loading && stage !== 'app' && (
+      {!authStatus.loading && stage !== 'app' && !showReadingPopup && (
         <GateScreen
           configured={authStatus.configured}
           envManaged={authStatus.envManaged}
@@ -302,6 +346,56 @@ export default function App() {
             setSection('beranda');
           }}
         />
+      )}
+
+      {/* Popup wajib setelah password benar (tidak bisa ditutup dengan ketuk di luar) */}
+      {showReadingPopup && (
+        <div
+          className="fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="reading-popup-title"
+        >
+          <div className="surface-solid rounded-3xl p-6 sm:p-8 max-w-sm w-full text-center space-y-5 shadow-2xl border border-white/15 anim-rise">
+            <div
+              className="w-16 h-16 mx-auto rounded-2xl flex items-center justify-center"
+              style={{ backgroundColor: 'rgba(255,255,255,0.08)' }}
+            >
+              <Music className="w-8 h-8" style={{ color: 'var(--theme-accent)' }} />
+            </div>
+
+            <div className="space-y-2.5">
+              <h2
+                id="reading-popup-title"
+                className="font-display text-2xl sm:text-3xl font-semibold leading-tight"
+              >
+                Sebelum membaca, nyalakan lagunya dulu ya
+              </h2>
+              <p className="text-sm leading-relaxed" style={{ color: 'var(--theme-text-muted)' }}>
+                Amalia, ada 12 bab dan surat-surat yang aku tulis buat kamu. Bacanya sambil dengerin lagu ini.
+              </p>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => void handleStartMusicAndRead()}
+              className="w-full min-h-[54px] px-6 rounded-2xl btn-accent text-sm font-semibold flex items-center justify-center gap-2.5 shadow-xl cursor-pointer"
+            >
+              <Play className="w-5 h-5 fill-current" />
+              <span>Putar lagu &amp; baca</span>
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Pesan singkat jika lagu gagal diputar saat membuka buku */}
+      {musicToast && stage === 'app' && (
+        <div
+          className="fixed top-16 left-1/2 -translate-x-1/2 z-40 w-[92vw] max-w-md rounded-2xl px-4 py-3 surface-solid border border-amber-300/35 text-xs text-amber-100 text-center shadow-2xl"
+          role="status"
+        >
+          {musicToast}
+        </div>
       )}
 
       {/* Stage 3: Full Authenticated App */}
@@ -633,64 +727,171 @@ export default function App() {
             </button>
 
             {dockOpen && (
-              <div className="pointer-events-auto w-full surface-solid rounded-2xl px-3 py-2 flex items-center justify-between gap-2.5 shadow-2xl">
-                <button
-                  type="button"
-                  onClick={music.togglePlay}
-                  className="min-h-[38px] min-w-[38px] rounded-xl btn-accent flex items-center justify-center shrink-0 cursor-pointer"
-                  aria-label={music.isPlaying ? 'Jeda musik' : 'Putar musik'}
-                >
-                  {music.isPlaying ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4 ml-0.5" />}
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => setSection('musik')}
-                  className="flex-1 min-w-0 flex items-center gap-2.5 text-left cursor-pointer"
-                >
-                  <img
-                    src="/pwa-192x192.png"
-                    alt=""
-                    className="w-8 h-8 rounded-full object-cover border border-white/20 shrink-0"
-                    style={{
-                      animation: 'vinylSpin 9s linear infinite',
-                      animationPlayState: music.isPlaying ? 'running' : 'paused',
-                    }}
-                  />
-                  <div className="min-w-0 flex-1">
-                    <p className="text-xs font-semibold truncate">{music.currentTrack.judul}</p>
-                    <p className="text-[10px] truncate" style={{ color: 'var(--theme-text-muted)' }}>
-                      {music.fileMissing
-                        ? 'Tambahkan MP3 di public/music/'
-                        : music.isPlaying
-                        ? 'Sedang diputar · ketuk untuk buka'
-                        : 'Ruang Musik'}
-                    </p>
-                  </div>
-                  {music.isPlaying && (
-                    <span className="flex items-end gap-0.5 h-3.5 shrink-0 mr-1" aria-hidden="true">
-                      {[0, 1, 2].map((b) => (
-                        <span
-                          key={b}
-                          className="w-0.5 h-full rounded-full eq-bar"
-                          style={{
-                            backgroundColor: 'var(--theme-accent)',
-                            animationDelay: `${b * 0.16}s`,
-                          }}
-                        />
-                      ))}
+              <div className="pointer-events-auto w-full flex flex-col gap-1.5">
+                {volumeOpen && (
+                  <div className="w-full surface-solid rounded-2xl px-4 py-2 flex items-center gap-2.5 shadow-xl">
+                    <button
+                      type="button"
+                      onClick={music.toggleMute}
+                      className="min-h-[30px] min-w-[30px] rounded-lg bg-white/10 flex items-center justify-center shrink-0 cursor-pointer"
+                      aria-label={music.muted ? 'Nyalakan suara' : 'Bisukan suara'}
+                    >
+                      {music.muted || music.volume === 0 ? (
+                        <VolumeX className="w-3.5 h-3.5" />
+                      ) : (
+                        <Volume2 className="w-3.5 h-3.5" style={{ color: 'var(--theme-accent)' }} />
+                      )}
+                    </button>
+                    <input
+                      type="range"
+                      min={0}
+                      max={1}
+                      step={0.02}
+                      value={music.muted ? 0 : music.volume}
+                      onChange={(e) => music.setVolume(Number(e.target.value))}
+                      className="flex-1 accent-[var(--theme-accent)] cursor-pointer"
+                      aria-label="Volume musik"
+                    />
+                    <span className="text-[11px] tabular-nums w-8 text-right" style={{ color: 'var(--theme-text-muted)' }}>
+                      {Math.round((music.muted ? 0 : music.volume) * 100)}%
                     </span>
-                  )}
-                </button>
+                  </div>
+                )}
 
-                <button
-                  type="button"
-                  onClick={() => setSection('chat')}
-                  className="min-h-[38px] px-3 rounded-xl bg-white/10 hover:bg-white/16 text-xs font-medium flex items-center gap-1.5 shrink-0 cursor-pointer"
-                >
-                  <MessageCircle className="w-3.5 h-3.5" style={{ color: 'var(--theme-accent)' }} />
-                  <span>AI</span>
-                </button>
+                <div className="w-full surface-solid rounded-2xl px-3 py-2.5 flex flex-col gap-2 shadow-2xl">
+                  {/* Baris judul lagu yang sedang diputar */}
+                  <div className="flex items-center justify-between gap-2 min-w-0">
+                    <button
+                      type="button"
+                      onClick={() => setSection('musik')}
+                      className="flex-1 min-w-0 flex items-center gap-2.5 text-left cursor-pointer"
+                    >
+                      <img
+                        src="/pwa-192x192.png"
+                        alt=""
+                        className="w-8 h-8 rounded-full object-cover border border-white/20 shrink-0"
+                        style={{
+                          animation: 'vinylSpin 9s linear infinite',
+                          animationPlayState: music.isPlaying ? 'running' : 'paused',
+                        }}
+                      />
+                      <div className="min-w-0 flex-1">
+                        <p className="text-xs font-semibold truncate">
+                          {music.currentTrack ? music.currentTrack.judul : 'Belum ada lagu'}
+                        </p>
+                        <p
+                          className={`text-[10px] truncate ${
+                            music.tracks.length > 0 && (music.allFailed || music.errorMessage) ? 'text-amber-200' : ''
+                          }`}
+                          style={
+                            music.tracks.length > 0 && (music.allFailed || music.errorMessage)
+                              ? undefined
+                              : { color: 'var(--theme-text-muted)' }
+                          }
+                        >
+                          {music.tracks.length === 0
+                            ? 'Tambah musik lewat Halaman Admin'
+                            : music.errorMessage
+                            ? music.errorMessage
+                            : music.isPlaying
+                            ? `Sedang diputar · ${music.currentIndex + 1}/${music.tracks.length}`
+                            : `${music.currentIndex + 1}/${music.tracks.length} · Ruang Musik`}
+                        </p>
+                      </div>
+                      {music.isPlaying && (
+                        <span className="flex items-end gap-0.5 h-3.5 shrink-0" aria-hidden="true">
+                          {[0, 1, 2].map((b) => (
+                            <span
+                              key={b}
+                              className="w-0.5 h-full rounded-full eq-bar"
+                              style={{
+                                backgroundColor: 'var(--theme-accent)',
+                                animationDelay: `${b * 0.16}s`,
+                              }}
+                            />
+                          ))}
+                        </span>
+                      )}
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => setSection('chat')}
+                      className="min-h-[34px] px-2.5 rounded-xl bg-white/10 hover:bg-white/16 text-xs font-medium flex items-center gap-1 shrink-0 cursor-pointer"
+                    >
+                      <MessageCircle className="w-3.5 h-3.5" style={{ color: 'var(--theme-accent)' }} />
+                      <span>AI</span>
+                    </button>
+                  </div>
+
+                  {/* Baris kontrol: acak, sebelumnya, jeda/putar, berikutnya, volume */}
+                  <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-white/10">
+                    <button
+                      type="button"
+                      disabled={music.tracks.length === 0}
+                      onClick={music.toggleShuffle}
+                      className={`min-h-[34px] min-w-[34px] rounded-xl flex items-center justify-center shrink-0 cursor-pointer transition-colors disabled:opacity-40 disabled:cursor-not-allowed ${
+                        music.shuffle ? 'btn-accent' : 'bg-white/10 hover:bg-white/16'
+                      }`}
+                      aria-label={music.shuffle ? 'Matikan acak lagu' : 'Acak lagu'}
+                      aria-pressed={music.shuffle}
+                      title={music.shuffle ? 'Acak aktif' : 'Acak mati'}
+                    >
+                      <Shuffle className="w-3.5 h-3.5" />
+                    </button>
+
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={music.tracks.length === 0}
+                        onClick={music.prevTrack}
+                        className="min-h-[36px] min-w-[36px] rounded-xl bg-white/10 hover:bg-white/16 flex items-center justify-center shrink-0 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                        aria-label="Lagu sebelumnya"
+                        title="Sebelumnya"
+                      >
+                        <SkipBack className="w-4 h-4" />
+                      </button>
+
+                      <button
+                        type="button"
+                        disabled={music.tracks.length === 0}
+                        onClick={music.togglePlay}
+                        className="min-h-[38px] min-w-[44px] rounded-xl btn-accent flex items-center justify-center shrink-0 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                        aria-label={music.isPlaying ? 'Jeda musik' : 'Putar musik'}
+                        title={music.isPlaying ? 'Jeda' : 'Putar'}
+                      >
+                        {music.isPlaying ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4 ml-0.5" />}
+                      </button>
+
+                      <button
+                        type="button"
+                        disabled={music.tracks.length === 0}
+                        onClick={music.nextTrack}
+                        className="min-h-[36px] min-w-[36px] rounded-xl bg-white/10 hover:bg-white/16 flex items-center justify-center shrink-0 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                        aria-label="Lagu berikutnya"
+                        title="Berikutnya"
+                      >
+                        <SkipForward className="w-4 h-4" />
+                      </button>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => setVolumeOpen((v) => !v)}
+                      className={`min-h-[34px] min-w-[34px] rounded-xl flex items-center justify-center shrink-0 cursor-pointer ${
+                        volumeOpen ? 'btn-accent' : 'bg-white/10 hover:bg-white/16'
+                      }`}
+                      aria-label="Atur volume"
+                      title="Volume"
+                    >
+                      {music.muted || music.volume === 0 ? (
+                        <VolumeX className="w-3.5 h-3.5" />
+                      ) : (
+                        <Volume2 className="w-3.5 h-3.5" />
+                      )}
+                    </button>
+                  </div>
+                </div>
               </div>
             )}
           </div>

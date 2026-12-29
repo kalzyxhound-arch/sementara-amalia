@@ -221,42 +221,12 @@ export const GALERI_LIST = [
 ];
 
 /**
- * DAFTAR MUSIK (3–10 lagu dari public/music/)
- * Letakkan file MP3 kamu sendiri di folder `public/music/`.
- * Slot pertama wajib "Just Give Me a Reason". Jangan menampilkan lirik.
+ * DAFTAR MUSIK (dari public/music/ atau Halaman Admin)
+ * Kosong secara bawaan — lagu akan muncul setelah ditambahkan lewat Halaman Admin
+ * (atau diisi langsung di daftar ini jika ingin memakai file di public/music/).
+ * Jangan menampilkan lirik lagu di dalam daftar.
  */
-export const MUSIK_LIST = [
-  {
-    id: 'lagu-1',
-    judul: 'Just Give Me a Reason',
-    artis: 'Tambahkan file MP3',
-    file: '/music/just-give-me-a-reason.mp3',
-  },
-  {
-    id: 'lagu-2',
-    judul: '[ISI SENDIRI — Lagu Pilihan 2]',
-    artis: 'Tambahkan file MP3',
-    file: '/music/lagu-2.mp3',
-  },
-  {
-    id: 'lagu-3',
-    judul: '[ISI SENDIRI — Lagu Pilihan 3]',
-    artis: 'Tambahkan file MP3',
-    file: '/music/lagu-3.mp3',
-  },
-  {
-    id: 'lagu-4',
-    judul: '[ISI SENDIRI — Lagu Pilihan 4]',
-    artis: 'Tambahkan file MP3',
-    file: '/music/lagu-4.mp3',
-  },
-  {
-    id: 'lagu-5',
-    judul: '[ISI SENDIRI — Lagu Pilihan 5]',
-    artis: 'Tambahkan file MP3',
-    file: '/music/lagu-5.mp3',
-  },
-];
+export const MUSIK_LIST = [];
 
 /**
  * POHON 30 ALASAN
