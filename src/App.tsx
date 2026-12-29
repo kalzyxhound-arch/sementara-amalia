@@ -33,6 +33,7 @@ import {
 } from './lib/localAuth';
 import { DEFAULT_PLAYLIST_STATE, loadLocalMedia } from './lib/localMediaStore';
 import { pullCloudMusicToLocal, subscribeCloudMusicUpdates } from './lib/cloudMusicSync';
+import { buildManagedPlaylist, loadBundledMusicTracks } from './lib/musicLoader';
 import { GateScreen } from './components/GateScreen';
 import { AnimeCompanion4D } from './components/AnimeCompanion4D';
 import { FloatingCodeUniverse3D } from './components/FloatingCodeUniverse3D';
@@ -140,6 +141,7 @@ export default function App() {
   const [dockOpen, setDockOpen] = useState(true);
   const [volumeOpen, setVolumeOpen] = useState(false);
   const [showReadingPopup, setShowReadingPopup] = useState(false);
+  const [startingMusicRead, setStartingMusicRead] = useState(false);
   const [musicToast, setMusicToast] = useState<string | null>(null);
   const [guideLineIdx, setGuideLineIdx] = useState(0);
   const [guideReply, setGuideReply] = useState<string | null>(null);
@@ -239,24 +241,55 @@ export default function App() {
   };
 
   const handleStartMusicAndRead = async () => {
+    if (startingMusicRead) return;
     setMusicToast(null);
-    const savedPage = getSavedBookPage();
-    if (savedPage < 1) {
-      try {
-        localStorage.setItem(BOOK_LAST_PAGE_KEY, '1');
-      } catch {
-        // ignore storage errors
+    setStartingMusicRead(true);
+    try {
+      const savedPage = getSavedBookPage();
+      if (savedPage < 1) {
+        try {
+          localStorage.setItem(BOOK_LAST_PAGE_KEY, '1');
+        } catch {
+          // ignore storage errors
+        }
       }
-    }
-    const hasTracks = music.tracks.length > 0;
-    const ok = hasTracks ? await music.playTrackFromGesture(music.defaultTrackIndex) : false;
-    setShowReadingPopup(false);
-    setDockOpen(true);
-    setStage('app');
-    setSection('buku');
-    if (hasTracks && !ok) {
-      setMusicToast('Semua lagu gagal diputar, tapi bukunya tetap terbuka.');
-      window.setTimeout(() => setMusicToast(null), 6000);
+
+      let activePlayable = music.tracks;
+      let startIdx = music.defaultTrackIndex;
+
+      if (activePlayable.length === 0 && typeof navigator !== 'undefined' && navigator.onLine) {
+        try {
+          await pullCloudMusicToLocal();
+          const fresh = await loadLocalMedia();
+          setExtraPhotos(fresh.photos);
+          setExtraTracks(fresh.tracks);
+          setPlaylistState(fresh.playlistState);
+          const rebuilt = buildManagedPlaylist(
+            loadBundledMusicTracks(),
+            fresh.tracks,
+            fresh.playlistState
+          );
+          activePlayable = rebuilt.playableTracks;
+          startIdx = rebuilt.defaultPlayIndex;
+        } catch {
+          // Tetap lanjut membuka buku jika jaringan gagal
+        }
+      }
+
+      const hasTracks = activePlayable.length > 0;
+      const ok = hasTracks
+        ? await music.playTrackFromGesture(startIdx, activePlayable)
+        : false;
+      setShowReadingPopup(false);
+      setDockOpen(true);
+      setStage('app');
+      setSection('buku');
+      if (hasTracks && !ok) {
+        setMusicToast('Semua lagu gagal diputar, tapi bukunya tetap terbuka.');
+        window.setTimeout(() => setMusicToast(null), 6000);
+      }
+    } finally {
+      setStartingMusicRead(false);
     }
   };
 
@@ -264,6 +297,9 @@ export default function App() {
     await updateGatePassword(password);
     setToken(createLocalSessionToken());
     setAuthStatus({ loading: false, configured: true, envManaged: true });
+    void pullCloudMusicToLocal().then((s) => {
+      if (s.changed) void refreshMedia();
+    });
     setShowReadingPopup(true);
   };
 
@@ -273,6 +309,9 @@ export default function App() {
       throw new Error('Password belum cocok. Coba periksa lagi, ya.');
     }
     setToken(createLocalSessionToken());
+    void pullCloudMusicToLocal().then((s) => {
+      if (s.changed) void refreshMedia();
+    });
     setShowReadingPopup(true);
   };
 
@@ -392,11 +431,12 @@ export default function App() {
 
             <button
               type="button"
+              disabled={startingMusicRead}
               onClick={() => void handleStartMusicAndRead()}
-              className="w-full min-h-[54px] px-6 rounded-2xl btn-accent text-sm font-semibold flex items-center justify-center gap-2.5 shadow-xl cursor-pointer"
+              className="w-full min-h-[54px] px-6 rounded-2xl btn-accent text-sm font-semibold flex items-center justify-center gap-2.5 shadow-xl cursor-pointer disabled:opacity-70"
             >
               <Play className="w-5 h-5 fill-current" />
-              <span>Putar lagu &amp; baca</span>
+              <span>{startingMusicRead ? 'Menyiapkan lagu...' : 'Putar lagu & baca'}</span>
             </button>
           </div>
         </div>

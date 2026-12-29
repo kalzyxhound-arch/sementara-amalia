@@ -33,7 +33,7 @@ export interface MusicController {
   errorMessage: string | null;
   togglePlay: () => void;
   selectTrack: (idx: number, autoPlay?: boolean) => void;
-  playTrackFromGesture: (idx: number) => Promise<boolean>;
+  playTrackFromGesture: (idx: number, overrideTracks?: MusicTrack[]) => Promise<boolean>;
   nextTrack: () => void;
   prevTrack: () => void;
   toggleShuffle: () => void;
@@ -454,9 +454,16 @@ export function useMusicPlayer(
 
   // Memutar lagu langsung dari tap pengguna agar lolos kebijakan autoplay mobile/WebView.
   // Jika satu file gagal diputar (atau perlu fallback Blob di Capacitor), coba lanjut otomatis.
-  const playTrackFromGesture = async (startIdx: number): Promise<boolean> => {
+  const playTrackFromGesture = async (
+    startIdx: number,
+    overrideTracks?: MusicTrack[]
+  ): Promise<boolean> => {
     const audio = audioRef.current;
-    const list = tracksRef.current;
+    const list =
+      overrideTracks && overrideTracks.length > 0 ? overrideTracks : tracksRef.current;
+    if (overrideTracks && overrideTracks.length > 0) {
+      tracksRef.current = overrideTracks;
+    }
     if (!audio || list.length === 0) {
       stopWithAllFailed(audio);
       return false;

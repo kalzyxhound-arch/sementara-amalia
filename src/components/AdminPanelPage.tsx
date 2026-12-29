@@ -34,6 +34,7 @@ import {
 import { auth } from '../firebase';
 import {
   ADMIN_CLOUD_EMAIL,
+  consumeCloudRedirectResult,
   deleteTrackInCloud,
   isAuthorizedCloudAdmin,
   MAX_CLOUD_AUDIO_BYTES,
@@ -210,6 +211,23 @@ export function AdminPanelPage({ onBack, onMediaUpdated }: AdminPanelPageProps) 
   }, [fetchCustomMedia]);
 
   useEffect(() => {
+    void consumeCloudRedirectResult()
+      .then((user) => {
+        if (user) {
+          setCloudUser(user);
+          setFeedback({
+            type: 'ok',
+            text: `Akun Cloud Admin (${user.email}) terhubung.`,
+          });
+        }
+      })
+      .catch((err) => {
+        setFeedback({
+          type: 'err',
+          text: err instanceof Error ? err.message : 'Login Google Admin gagal.',
+        });
+      });
+
     const unsubAuth = onAuthStateChanged(auth, (u) => setCloudUser(u));
     const onOnline = () => setIsOnline(true);
     const onOffline = () => setIsOnline(false);
@@ -374,25 +392,34 @@ export function AdminPanelPage({ onBack, onMediaUpdated }: AdminPanelPageProps) 
       setMusicAsDefault(false);
 
       let cloudNote = '';
-      if (isAuthorizedCloudAdmin(auth.currentUser) && isOnline) {
-        if (sizeBytes && sizeBytes > MAX_CLOUD_AUDIO_BYTES) {
-          cloudNote = ' (tersimpan di perangkat saja; ukuran > 8 MB tidak dikirim ke Cloud).';
-        } else {
-          try {
-            await pushTrackToCloud(track);
-            await pushPlaylistConfigToCloud(nextState);
-            cloudNote = ' & otomatis dikirim ke Cloud (ikut masuk ke APK saat online).';
-          } catch (cloudErr) {
-            cloudNote = ` (tersimpan di perangkat; gagal kirim ke Cloud: ${
-              cloudErr instanceof Error ? cloudErr.message : 'kesalahan jaringan'
-            }).`;
-          }
+      let feedbackType: 'ok' | 'err' = 'ok';
+      if (!isOnline) {
+        feedbackType = 'err';
+        cloudNote =
+          ' — tersimpan di perangkat ini saja (sedang offline). Hubungkan internet lalu kirim ke Cloud agar masuk ke APK.';
+      } else if (!isAuthorizedCloudAdmin(auth.currentUser)) {
+        feedbackType = 'err';
+        cloudNote =
+          ' — BARU tersimpan di browser ini dan BELUM terkirim ke APK! Ketuk "Hubungkan Google Admin" di kotak Sinkronisasi Cloud di atas.';
+      } else if (sizeBytes && sizeBytes > MAX_CLOUD_AUDIO_BYTES) {
+        feedbackType = 'err';
+        cloudNote = ' — tersimpan di perangkat ini saja; ukuran > 8 MB tidak dikirim ke Cloud.';
+      } else {
+        try {
+          await pushTrackToCloud(track);
+          await pushPlaylistConfigToCloud(nextState);
+          cloudNote = ' & otomatis tersinkron ke Cloud (ikut masuk ke APK saat online).';
+        } catch (cloudErr) {
+          feedbackType = 'err';
+          cloudNote = ` — tersimpan di perangkat saja; gagal kirim ke Cloud: ${
+            cloudErr instanceof Error ? cloudErr.message : 'kesalahan jaringan'
+          }.`;
         }
       }
 
       setFeedback({
-        type: 'ok',
-        text: `Lagu "${track.judul}" tersimpan permanen dan tampil di Ruang Musik${cloudNote}`,
+        type: feedbackType,
+        text: `Lagu "${track.judul}" tersimpan${cloudNote}`,
       });
       await fetchCustomMedia();
       onMediaUpdated();
@@ -562,10 +589,30 @@ export function AdminPanelPage({ onBack, onMediaUpdated }: AdminPanelPageProps) 
     try {
       const user = await signInCloudAdmin();
       setCloudUser(user);
-      setFeedback({
-        type: 'ok',
-        text: `Akun Cloud Admin (${user.email}) terhubung. Sekarang tekan "Kirim Semua Lagu Browser ke Cloud" atau unggah lagu baru.`,
-      });
+      const localCount = managedPlaylist.allTracks.length;
+      if (localCount > 0 && isOnline) {
+        const pushed = await pushAllLocalTracksToCloud(managedPlaylist.allTracks, {
+          ...playlistState,
+          order: managedPlaylist.allTracks.map((t) => t.id),
+        });
+        await pullCloudMusicToLocal();
+        await fetchCustomMedia();
+        onMediaUpdated();
+        setFeedback({
+          type: 'ok',
+          text: `Akun Cloud Admin (${user.email}) terhubung & ${pushed} lagu langsung terkirim ke Cloud! APK akan mengambilnya otomatis saat online.`,
+        });
+      } else {
+        const summary = await pullCloudMusicToLocal();
+        await fetchCustomMedia();
+        onMediaUpdated();
+        setFeedback({
+          type: 'ok',
+          text: summary.syncedTracks > 0
+            ? `Akun Cloud Admin (${user.email}) terhubung & ${summary.syncedTracks} lagu dimuat dari Cloud.`
+            : `Akun Cloud Admin (${user.email}) terhubung. Setiap lagu yang ditambahkan sekarang otomatis terkirim ke Cloud & APK.`,
+        });
+      }
     } catch (err) {
       setFeedback({
         type: 'err',

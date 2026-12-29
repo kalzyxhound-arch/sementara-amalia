@@ -1,4 +1,10 @@
-import { signInWithPopup, signOut, type User } from 'firebase/auth';
+import {
+  getRedirectResult,
+  signInWithPopup,
+  signInWithRedirect,
+  signOut,
+  type User,
+} from 'firebase/auth';
 import {
   collection,
   deleteDoc,
@@ -73,15 +79,50 @@ export function isAuthorizedCloudAdmin(user: User | null): boolean {
   );
 }
 
-export async function signInCloudAdmin(): Promise<User> {
-  const cred = await signInWithPopup(auth, googleProvider);
-  if (!isAuthorizedCloudAdmin(cred.user)) {
-    await signOut(auth);
-    throw new Error(
-      `Akun Google harus menggunakan email admin terverifikasi (${ADMIN_CLOUD_EMAIL}).`
-    );
+export async function consumeCloudRedirectResult(): Promise<User | null> {
+  try {
+    const res = await getRedirectResult(auth);
+    if (!res?.user) return null;
+    if (!isAuthorizedCloudAdmin(res.user)) {
+      await signOut(auth);
+      throw new Error(
+        `Akun Google harus menggunakan email admin terverifikasi (${ADMIN_CLOUD_EMAIL}).`
+      );
+    }
+    return res.user;
+  } catch (err) {
+    if (err instanceof Error && err.message.includes(ADMIN_CLOUD_EMAIL)) throw err;
+    return null;
   }
-  return cred.user;
+}
+
+export async function signInCloudAdmin(): Promise<User> {
+  try {
+    const cred = await signInWithPopup(auth, googleProvider);
+    if (!isAuthorizedCloudAdmin(cred.user)) {
+      await signOut(auth);
+      throw new Error(
+        `Akun Google harus menggunakan email admin terverifikasi (${ADMIN_CLOUD_EMAIL}).`
+      );
+    }
+    return cred.user;
+  } catch (err) {
+    const code = (err as { code?: string } | undefined)?.code || '';
+    if (code === 'auth/popup-blocked' || code === 'auth/operation-not-supported-in-this-environment') {
+      await signInWithRedirect(auth, googleProvider);
+      throw new Error('Mengalihkan ke halaman login Google...');
+    }
+    if (code === 'auth/unauthorized-domain') {
+      const host = typeof window !== 'undefined' ? window.location.hostname : '';
+      throw new Error(
+        `Domain (${host}) belum diizinkan di Firebase Auth. Buka lewat tab browser penuh atau tambahkan domain ke Authorized Domains Firebase.`
+      );
+    }
+    if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+      throw new Error('Login Google dibatalkan sebelum selesai.');
+    }
+    throw err;
+  }
 }
 
 export async function signOutCloudAdmin(): Promise<void> {
@@ -202,31 +243,81 @@ export async function pushTrackToCloud(track: MusicTrack): Promise<string> {
     }
   }
 
+  // Check existing chunks so updates use updateDoc (preserving immutable createdAt) and unchanged chunks are skipped
+  const existingChunks = new Map<string, string>();
+  if (existsOnCloud || oldChunkCount > 0) {
+    const chunksListPath = `${TRACKS_COLLECTION}/${cloudId}/chunks`;
+    try {
+      const existingSnap = await getDocs(
+        query(collection(db, TRACKS_COLLECTION, cloudId, 'chunks'), where('schemaVersion', '==', 1), limit(30))
+      );
+      for (const d of existingSnap.docs) {
+        const cData = d.data() as { data?: string };
+        if (typeof cData?.data === 'string') {
+          existingChunks.set(d.id, cData.data);
+        }
+      }
+    } catch (error) {
+      handleFirestoreError(error, OperationType.LIST, chunksListPath);
+    }
+  }
+
   // Write chunks only after parent exists (Master Gate in firestore.rules)
   for (let i = 0; i < chunks.length; i++) {
-    const chunkPath = `${TRACKS_COLLECTION}/${cloudId}/chunks/${i}`;
-    try {
-      await setDoc(doc(db, TRACKS_COLLECTION, cloudId, 'chunks', String(i)), {
-        schemaVersion: 1,
-        trackId: cloudId,
-        chunkIndex: i,
-        data: chunks[i],
-        ownerUid: user.uid,
-        createdAt: serverTimestamp(),
-      });
-    } catch (error) {
-      handleFirestoreError(error, OperationType.WRITE, chunkPath);
+    const chunkId = String(i);
+    const chunkPath = `${TRACKS_COLLECTION}/${cloudId}/chunks/${chunkId}`;
+    const chunkRef = doc(db, TRACKS_COLLECTION, cloudId, 'chunks', chunkId);
+    const prevData = existingChunks.get(chunkId);
+
+    if (prevData !== undefined) {
+      if (prevData === chunks[i]) continue;
+      try {
+        await updateDoc(chunkRef, {
+          chunkIndex: i,
+          data: chunks[i],
+        });
+      } catch (error) {
+        handleFirestoreError(error, OperationType.UPDATE, chunkPath);
+      }
+    } else {
+      try {
+        await setDoc(chunkRef, {
+          schemaVersion: 1,
+          trackId: cloudId,
+          chunkIndex: i,
+          data: chunks[i],
+          ownerUid: user.uid,
+          createdAt: serverTimestamp(),
+        });
+      } catch (error) {
+        handleFirestoreError(error, OperationType.CREATE, chunkPath);
+      }
     }
   }
 
   // Clean up any leftover chunks if a longer file was replaced with a shorter one
-  for (let i = chunks.length; i < oldChunkCount; i++) {
-    const chunkPath = `${TRACKS_COLLECTION}/${cloudId}/chunks/${i}`;
-    try {
-      await deleteDoc(doc(db, TRACKS_COLLECTION, cloudId, 'chunks', String(i)));
-    } catch (error) {
-      handleFirestoreError(error, OperationType.DELETE, chunkPath);
+  for (const staleId of existingChunks.keys()) {
+    const idx = Number(staleId);
+    if (Number.isFinite(idx) && idx >= chunks.length) {
+      const chunkPath = `${TRACKS_COLLECTION}/${cloudId}/chunks/${staleId}`;
+      try {
+        await deleteDoc(doc(db, TRACKS_COLLECTION, cloudId, 'chunks', staleId));
+      } catch (error) {
+        handleFirestoreError(error, OperationType.DELETE, chunkPath);
+      }
     }
+  }
+
+  // Stamp cloudUpdatedAt locally so Admin immediately shows "Tersinkron Cloud"
+  if (track.sourceType !== 'apk-local') {
+    if (cloudId !== track.id) {
+      await deleteLocalTrack(track.id);
+    }
+    await saveLocalTrack({
+      ...track,
+      id: cloudId,
+      cloudUpdatedAt: Date.now(),
+    });
   }
 
   return cloudId;

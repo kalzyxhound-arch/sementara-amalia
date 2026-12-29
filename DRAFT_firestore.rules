@@ -143,7 +143,7 @@ service cloud.firestore {
         allow get: if isValidId(trackId)
           && isValidId(chunkId)
           && exists(/databases/$(database)/documents/cloud_music_tracks/$(trackId))
-          && resource.data.schemaVersion == 1;
+          && (resource == null || resource.data.schemaVersion == 1);
         allow list: if isValidId(trackId) && resource.data.schemaVersion == 1;
 
         allow create: if isAdmin()

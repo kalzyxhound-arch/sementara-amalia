@@ -55,10 +55,11 @@ export function describeTrackLocation(track: MusicTrack): {
   if (sourceType === 'device-upload') {
     const name = track.originalFileName || 'File audio upload';
     const sizeKb = track.sizeBytes ? ` · ${(track.sizeBytes / (1024 * 1024)).toFixed(2)} MB` : '';
+    const synced = Boolean(track.cloudUpdatedAt);
     return {
       sourceType,
-      badge: 'Perangkat (Offline)',
-      location: `${name}${sizeKb} (IndexedDB permanen)`,
+      badge: synced ? 'Tersinkron Cloud' : 'Lokal saja (belum ke Cloud)',
+      location: `${name}${sizeKb}${synced ? ' · Cloud + Offline APK' : ' · IndexedDB browser ini saja'}`,
     };
   }
   if (sourceType === 'online-sync') {
@@ -70,7 +71,7 @@ export function describeTrackLocation(track: MusicTrack): {
   }
   return {
     sourceType,
-    badge: 'URL Online',
+    badge: track.cloudUpdatedAt ? 'URL Online (Cloud)' : 'URL Online (Lokal)',
     location: track.file,
   };
 }
