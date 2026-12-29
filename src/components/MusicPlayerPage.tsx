@@ -8,7 +8,7 @@ import {
   Volume2,
   VolumeX,
 } from 'lucide-react';
-import { MUSIK_LIST } from '@/config.js';
+import { loadBundledMusicTracks } from '../lib/musicLoader';
 import type { MusicTrack } from '../types';
 import { PageHeader } from './PageHeader';
 
@@ -37,18 +37,20 @@ export interface MusicController {
 }
 
 const ALL_FAILED_MESSAGE =
-  'Semua lagu gagal diputar. Pastikan file MP3 ada di public/music/ dan daftarnya sesuai di config.js.';
+  'Semua lagu gagal diputar. Pastikan file audio valid dan ada di public/music/ atau Halaman Admin.';
 
 export function useMusicPlayer(extraTracks: MusicTrack[] = []): MusicController {
+  const bundledTracks = useMemo(() => loadBundledMusicTracks(), []);
   const tracks = useMemo(
-    () => [...(MUSIK_LIST as MusicTrack[]), ...extraTracks],
-    [extraTracks]
+    () => [...bundledTracks, ...extraTracks],
+    [bundledTracks, extraTracks]
   );
   const tracksRef = useRef<MusicTrack[]>(tracks);
   tracksRef.current = tracks;
 
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const loadedSrcRef = useRef<string>('');
+  const blobUrlCacheRef = useRef<Map<string, string>>(new Map());
   const loadIdRef = useRef<number>(0);
   const handledFailureLoadIdRef = useRef<number>(-1);
   const inGestureLoopRef = useRef<boolean>(false);
@@ -108,6 +110,26 @@ export function useMusicPlayer(extraTracks: MusicTrack[] = []): MusicController 
     setErrorMessage(ALL_FAILED_MESSAGE);
   };
 
+  const getPlayableSrc = (fileUrl: string): string =>
+    blobUrlCacheRef.current.get(fileUrl) || fileUrl;
+
+  const fetchLocalBlobUrl = async (fileUrl: string): Promise<string | null> => {
+    if (!fileUrl.startsWith('./music/') && !fileUrl.startsWith('/music/')) return null;
+    const existing = blobUrlCacheRef.current.get(fileUrl);
+    if (existing) return existing;
+    try {
+      const res = await fetch(fileUrl);
+      if (!res.ok) return null;
+      const blob = await res.blob();
+      if (!blob || blob.size === 0) return null;
+      const objUrl = URL.createObjectURL(blob);
+      blobUrlCacheRef.current.set(fileUrl, objUrl);
+      return objUrl;
+    } catch {
+      return null;
+    }
+  };
+
   const loadTrackRef = useRef<(idx: number, autoPlay: boolean, resetTime?: boolean) => void>(() => {});
   const handleFailureRef = useRef<(idx: number, loadId: number, err?: unknown) => void>(() => {});
 
@@ -120,6 +142,7 @@ export function useMusicPlayer(extraTracks: MusicTrack[] = []): MusicController 
     const target = list[clamped];
     const thisLoadId = ++loadIdRef.current;
     const isSameFile = loadedSrcRef.current === target.file;
+    const playableSrc = getPlayableSrc(target.file);
 
     currentIndexRef.current = clamped;
     setCurrentIndex(clamped);
@@ -129,12 +152,13 @@ export function useMusicPlayer(extraTracks: MusicTrack[] = []): MusicController 
       loadedSrcRef.current = target.file;
       setCurrentTime(0);
       setDuration(0);
-      audio.src = target.file;
+      audio.src = playableSrc;
       audio.load();
     } else if (autoPlay) {
       if (audio.error || audio.readyState === 0) {
         setCurrentTime(0);
         setDuration(0);
+        audio.src = playableSrc;
         audio.load();
       } else if (resetTime) {
         setCurrentTime(0);
@@ -167,9 +191,12 @@ export function useMusicPlayer(extraTracks: MusicTrack[] = []): MusicController 
     if (inGestureLoopRef.current) return;
     if (loadId !== loadIdRef.current) return;
     if (handledFailureLoadIdRef.current === loadId) return;
-    handledFailureLoadIdRef.current = loadId;
 
     const errName = (err as { name?: string } | undefined)?.name;
+    if (errName === 'AbortError') return;
+
+    handledFailureLoadIdRef.current = loadId;
+
     if (errName === 'NotAllowedError') {
       shouldAutoPlayRef.current = false;
       setIsPlaying(false);
@@ -177,9 +204,59 @@ export function useMusicPlayer(extraTracks: MusicTrack[] = []): MusicController 
       return;
     }
 
-    failedIndicesRef.current.add(failedIdx);
     const list = tracksRef.current;
     const audio = audioRef.current;
+    const target = list[failedIdx];
+
+    // Fallback untuk WebView Android yang gagal streaming langsung dari https://localhost/music/...
+    if (
+      audio &&
+      target &&
+      shouldAutoPlayRef.current &&
+      (target.file.startsWith('./music/') || target.file.startsWith('/music/')) &&
+      !blobUrlCacheRef.current.has(target.file)
+    ) {
+      void fetchLocalBlobUrl(target.file).then((blobUrl) => {
+        if (loadIdRef.current !== loadId || !audioRef.current) return;
+        if (blobUrl) {
+          const retryLoadId = ++loadIdRef.current;
+          loadedSrcRef.current = target.file;
+          audio.src = blobUrl;
+          audio.load();
+          audio
+            .play()
+            .then(() => {
+              if (loadIdRef.current !== retryLoadId) return;
+              failedIndicesRef.current.clear();
+              setIsPlaying(true);
+              setFileMissing(false);
+              setAllFailed(false);
+              setErrorMessage(null);
+            })
+            .catch((retryErr) => {
+              if (loadIdRef.current !== retryLoadId) return;
+              handleFailureRef.current(failedIdx, retryLoadId, retryErr);
+            });
+          return;
+        }
+        failedIndicesRef.current.add(failedIdx);
+        if (failedIndicesRef.current.size >= tracksRef.current.length) {
+          stopWithAllFailed(audio);
+          return;
+        }
+        setFileMissing(true);
+        setAllFailed(false);
+        const nextIdx = pickNextIndex(failedIdx, failedIndicesRef.current);
+        if (nextIdx === null) {
+          stopWithAllFailed(audio);
+          return;
+        }
+        loadTrackRef.current(nextIdx, true);
+      });
+      return;
+    }
+
+    failedIndicesRef.current.add(failedIdx);
 
     if (failedIndicesRef.current.size >= list.length) {
       stopWithAllFailed(audio);
@@ -238,7 +315,7 @@ export function useMusicPlayer(extraTracks: MusicTrack[] = []): MusicController 
       audio.pause();
       setIsPlaying(false);
       loadedSrcRef.current = activeTrack.file;
-      audio.src = activeTrack.file;
+      audio.src = getPlayableSrc(activeTrack.file);
       audio.load();
       setCurrentTime(0);
       setDuration(0);
@@ -250,14 +327,14 @@ export function useMusicPlayer(extraTracks: MusicTrack[] = []): MusicController 
 
   useEffect(() => {
     const audio = new Audio();
-    audio.preload = 'metadata';
+    audio.preload = 'auto';
     audio.volume = volume;
     audioRef.current = audio;
 
     const initial = tracksRef.current[0];
     if (initial) {
       loadedSrcRef.current = initial.file;
-      audio.src = initial.file;
+      audio.src = getPlayableSrc(initial.file);
     }
 
     const onTime = () => setCurrentTime(audio.currentTime || 0);
@@ -314,6 +391,10 @@ export function useMusicPlayer(extraTracks: MusicTrack[] = []): MusicController 
       window.removeEventListener('beforeunload', pauseOnLeave);
       audioRef.current = null;
       loadedSrcRef.current = '';
+      for (const objUrl of blobUrlCacheRef.current.values()) {
+        URL.revokeObjectURL(objUrl);
+      }
+      blobUrlCacheRef.current.clear();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -350,7 +431,7 @@ export function useMusicPlayer(extraTracks: MusicTrack[] = []): MusicController 
   };
 
   // Memutar lagu langsung dari tap pengguna agar lolos kebijakan autoplay mobile/WebView.
-  // Jika satu file gagal diputar, otomatis lanjut ke lagu berikutnya sampai semua dicoba.
+  // Jika satu file gagal diputar (atau perlu fallback Blob di Capacitor), coba lanjut otomatis.
   const playTrackFromGesture = async (startIdx: number): Promise<boolean> => {
     const audio = audioRef.current;
     const list = tracksRef.current;
@@ -380,11 +461,13 @@ export function useMusicPlayer(extraTracks: MusicTrack[] = []): MusicController 
         setCurrentTime(0);
         setDuration(0);
 
+        const playableSrc = getPlayableSrc(target.file);
         if (loadedSrcRef.current !== target.file) {
           loadedSrcRef.current = target.file;
-          audio.src = target.file;
+          audio.src = playableSrc;
           audio.load();
         } else if (audio.error || audio.readyState === 0) {
+          audio.src = playableSrc;
           audio.load();
         } else {
           audio.currentTime = 0;
@@ -406,6 +489,26 @@ export function useMusicPlayer(extraTracks: MusicTrack[] = []): MusicController 
             setErrorMessage('Ketuk tombol putar untuk menyalakan lagu.');
             return false;
           }
+
+          if (!blobUrlCacheRef.current.has(target.file)) {
+            const blobUrl = await fetchLocalBlobUrl(target.file);
+            if (blobUrl) {
+              try {
+                audio.src = blobUrl;
+                audio.load();
+                await audio.play();
+                failedIndicesRef.current.clear();
+                setIsPlaying(true);
+                setFileMissing(false);
+                setAllFailed(false);
+                setErrorMessage(null);
+                return true;
+              } catch {
+                // Tetap lanjut ke lagu berikutnya jika fallback Blob juga gagal
+              }
+            }
+          }
+
           failedIndicesRef.current.add(candidate);
           candidate = pickNextIndex(candidate, tried);
         }

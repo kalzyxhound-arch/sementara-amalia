@@ -5,13 +5,29 @@ import path from 'path';
 import { defineConfig } from 'vite';
 import { VitePWA } from 'vite-plugin-pwa';
 
+function readBundledMusicFiles(): string[] {
+  const musicDir = path.resolve(__dirname, 'public/music');
+  if (!fs.existsSync(musicDir)) return [];
+  return fs
+    .readdirSync(musicDir, { withFileTypes: true })
+    .filter((entry) => entry.isFile() && /\.(mp3|m4a|wav|ogg)$/i.test(entry.name))
+    .map((entry) => entry.name)
+    .sort((a, b) => a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' }));
+}
+
 export default defineConfig(() => {
+  const bundledMusicFiles = readBundledMusicFiles();
+
   return {
+    define: {
+      __BUNDLED_MUSIC_FILES__: JSON.stringify(bundledMusicFiles),
+    },
     plugins: [
       react(),
       tailwindcss(),
       VitePWA({
         registerType: 'autoUpdate',
+        injectRegister: false,
         includeAssets: ['icon.svg', 'apple-touch-icon.png', 'pwa-192x192.png', 'pwa-512x512.png'],
         manifest: {
           id: '/',
@@ -48,8 +64,8 @@ export default defineConfig(() => {
         },
         workbox: {
           maximumFileSizeToCacheInBytes: 20 * 1024 * 1024,
-          globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2,mp3}'],
-          navigateFallbackDenylist: [/^\/api/],
+          globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
+          navigateFallbackDenylist: [/^\/api/, /\/music\//i, /\.(?:mp3|m4a|wav|ogg|aac)$/i],
           runtimeCaching: [
             {
               urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,
@@ -87,24 +103,10 @@ export default defineConfig(() => {
                 cacheableResponse: { statuses: [0, 200] },
               },
             },
-            {
-              urlPattern: /\/music\/.*\.(?:mp3|m4a|wav|ogg)$/i,
-              handler: 'CacheFirst',
-              options: {
-                cacheName: 'semesta-music-cache',
-                rangeRequests: true,
-                expiration: {
-                  maxEntries: 20,
-                  maxAgeSeconds: 60 * 60 * 24 * 90,
-                },
-                cacheableResponse: { statuses: [0, 200] },
-              },
-            },
           ],
         },
         devOptions: {
-          enabled: true,
-          type: 'module',
+          enabled: false,
         },
       }),
       // Copies src/assets into dist/ so root-relative URLs like

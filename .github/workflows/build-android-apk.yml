@@ -86,6 +86,33 @@ jobs:
           test -f app/build/outputs/apk/debug/app-debug.apk
           ls -lh app/build/outputs/apk/debug/app-debug.apk
 
+      - name: Verify MP3 files inside APK
+        run: |
+          APK_PATH="android/app/build/outputs/apk/debug/app-debug.apk"
+          echo "=== Files in public/music ==="
+          ls -la public/music || true
+          echo "=== Files in dist/music ==="
+          ls -la dist/music || true
+          echo "=== Files in android/app/src/main/assets/public/music ==="
+          ls -la android/app/src/main/assets/public/music || true
+          echo "=== MP3 files inside APK ($APK_PATH) ==="
+          python3 - "$APK_PATH" <<'PY'
+          import sys, zipfile
+
+          apk_path = sys.argv[1]
+          with zipfile.ZipFile(apk_path, 'r') as zf:
+              mp3s = [
+                  info for info in zf.infolist()
+                  if info.filename.startswith('assets/public/') and info.filename.lower().endswith('.mp3')
+              ]
+              if not mp3s:
+                  print('ERROR: Tidak ada file MP3 di dalam APK (assets/public/). Build digagalkan.')
+                  sys.exit(1)
+              for info in mp3s:
+                  print(f' - {info.filename} ({info.file_size} bytes)')
+              print(f'Total MP3 di dalam APK: {len(mp3s)}')
+          PY
+
       - name: Upload ready-to-install APK artifact
         uses: actions/upload-artifact@v4
         with:
