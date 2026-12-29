@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="Semesta Amalia">
+  <defs>
+    <radialGradient id="bg" cx="50%" cy="35%" r="70%">
+      <stop offset="0%" stop-color="#2a1847"/>
+      <stop offset="100%" stop-color="#0f1024"/>
+    </radialGradient>
+    <linearGradient id="moon" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#ffe4f2"/>
+      <stop offset="50%" stop-color="#f48ec1"/>
+      <stop offset="100%" stop-color="#f6c78d"/>
+    </linearGradient>
+    <linearGradient id="heart" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#8fb8ff"/>
+      <stop offset="55%" stop-color="#f3a6c8"/>
+      <stop offset="100%" stop-color="#ffd5e8"/>
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="112" fill="url(#bg)"/>
+  <circle cx="130" cy="118" r="3.5" fill="#fff" opacity="0.8"/>
+  <circle cx="386" cy="134" r="2.8" fill="#8fb8ff" opacity="0.85"/>
+  <circle cx="372" cy="376" r="3.2" fill="#f3a6c8" opacity="0.8"/>
+  <circle cx="148" cy="382" r="2.5" fill="#ffd984" opacity="0.75"/>
+  <path d="M298 128a128 128 0 1 0 92 212 102 102 0 1 1-92-212Z" fill="url(#moon)"/>
+  <path d="M276 232c-16-24-52-18-56 12-4 28 24 50 56 72 32-22 60-44 56-72-4-30-40-36-56-12Z" fill="url(#heart)"/>
+  <path d="M276 206l8 20 20 8-20 8-8 20-8-20-20-8 20-8Z" fill="#fff"/>
+</svg>

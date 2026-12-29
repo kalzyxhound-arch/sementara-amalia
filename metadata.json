@@ -1,0 +1,6 @@
+{
+  "name": "Semesta Amalia",
+  "description": "Pengalaman 3D romantis untuk Amalia — berisi surat pembuka, galeri foto 3D, pohon 30 alasan, buku 3D Tentang Amalia, kapsul waktu, pemutar musik, permainan mini, hitung mundur 2027, dan teman ngobrol AI Bintang.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

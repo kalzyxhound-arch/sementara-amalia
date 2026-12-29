@@ -1,0 +1,309 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+  --font-serif: "Cormorant Garamond", Georgia, serif;
+  --font-sans: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, monospace;
+}
+
+:root {
+  --theme-bg: #0f1024;
+  --theme-bg-alt: #181a38;
+  --theme-surface: rgba(24, 26, 56, 0.84);
+  --theme-surface-solid: #1a1c3b;
+  --theme-border: rgba(255, 255, 255, 0.16);
+  --theme-text: #f6f4ff;
+  --theme-text-muted: #c6c0e4;
+  --theme-accent: #f3a6c8;
+  --theme-accent-strong: #ec7fb0;
+  --theme-accent-ink: #1a0f1a;
+  --theme-secondary: #8fb8ff;
+}
+
+html,
+body,
+#root {
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  overflow-x: hidden;
+  background-color: var(--theme-bg);
+  color: var(--theme-text);
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+}
+
+.font-display {
+  font-family: var(--font-serif);
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Luminous pearlescent layered surface (GPU-light, zero backdrop-blur stall over WebGL) */
+.surface-panel {
+  background: linear-gradient(
+    160deg,
+    rgba(255, 255, 255, 0.09) 0%,
+    var(--theme-surface) 38%,
+    rgba(10, 11, 24, 0.72) 100%
+  );
+  border: 1px solid var(--theme-border);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.14),
+    0 12px 32px -12px rgba(4, 5, 16, 0.65);
+  color: var(--theme-text);
+}
+
+.surface-solid {
+  background: linear-gradient(
+    165deg,
+    rgba(255, 255, 255, 0.06) 0%,
+    var(--theme-surface-solid) 45%,
+    rgba(10, 11, 24, 0.96) 100%
+  );
+  border: 1px solid var(--theme-border);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.12),
+    0 16px 40px -10px rgba(4, 5, 16, 0.78);
+  color: var(--theme-text);
+}
+
+.btn-accent {
+  background: linear-gradient(135deg, var(--theme-accent) 0%, var(--theme-accent-strong) 100%);
+  color: var(--theme-accent-ink);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.45),
+    0 8px 22px -6px var(--theme-accent-strong);
+  transition: transform 180ms cubic-bezier(0.16, 1, 0.3, 1), opacity 160ms ease, box-shadow 180ms ease;
+}
+
+.btn-accent:hover {
+  opacity: 0.96;
+  transform: translateY(-1px);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.55),
+    0 12px 26px -6px var(--theme-accent-strong);
+}
+
+.btn-accent:active {
+  transform: scale(0.97);
+}
+
+.card-lift {
+  transition: transform 220ms cubic-bezier(0.16, 1, 0.3, 1), border-color 220ms ease, box-shadow 220ms ease;
+}
+
+.card-lift:hover {
+  transform: translateY(-3px);
+  border-color: rgba(255, 255, 255, 0.32);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.24),
+    0 18px 36px -14px rgba(4, 5, 16, 0.75);
+}
+
+.hero-glow-text {
+  text-shadow: 0 4px 28px rgba(0, 0, 0, 0.55), 0 0 24px rgba(255, 232, 246, 0.22);
+}
+
+.celestial-rule {
+  height: 1px;
+  background: linear-gradient(90deg, transparent 0%, rgba(255, 255, 255, 0.38) 50%, transparent 100%);
+}
+
+/* Smooth book 3D page flip keyframes */
+@keyframes pageFlipInNext {
+  from {
+    opacity: 0;
+    transform: perspective(1400px) rotateY(-18deg) translateX(18px);
+  }
+  to {
+    opacity: 1;
+    transform: perspective(1400px) rotateY(0deg) translateX(0);
+  }
+}
+
+@keyframes pageFlipInPrev {
+  from {
+    opacity: 0;
+    transform: perspective(1400px) rotateY(18deg) translateX(-18px);
+  }
+  to {
+    opacity: 1;
+    transform: perspective(1400px) rotateY(0deg) translateX(0);
+  }
+}
+
+@keyframes subtleRise {
+  from {
+    opacity: 0;
+    transform: translateY(12px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.anim-page-next {
+  animation: pageFlipInNext 420ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.anim-page-prev {
+  animation: pageFlipInPrev 420ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.anim-rise {
+  animation: subtleRise 360ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+/* Custom thin scrollbar */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.24);
+  border-radius: 999px;
+}
+
+/* 4D Anime Companion GPU Animations */
+@keyframes companionFloat {
+  0%, 100% { translate: 0 0; }
+  50% { translate: 0 -10px; }
+}
+
+@keyframes companionHop {
+  0% { scale: 1; }
+  30% { scale: 1.07 0.94; translate: 0 6px; }
+  62% { scale: 0.97 1.06; translate: 0 -20px; }
+  100% { scale: 1; translate: 0 0; }
+}
+
+@keyframes orbitSpinA {
+  0% { transform: rotateX(72deg) rotateZ(0deg); }
+  100% { transform: rotateX(72deg) rotateZ(360deg); }
+}
+
+@keyframes orbitSpinB {
+  0% { transform: rotateX(68deg) rotateY(16deg) rotateZ(360deg); }
+  100% { transform: rotateX(68deg) rotateY(16deg) rotateZ(0deg); }
+}
+
+@keyframes sparklePulse {
+  0%, 100% { opacity: 0.35; transform: scale(0.85) translateY(0); }
+  50% { opacity: 1; transform: scale(1.18) translateY(-6px); }
+}
+
+@keyframes heartPop {
+  0% { opacity: 0; transform: translateY(12px) scale(0.5); }
+  30% { opacity: 1; transform: translateY(-10px) scale(1.1); }
+  100% { opacity: 0; transform: translateY(-48px) scale(0.85); }
+}
+
+.companion-float {
+  animation: companionFloat 4.2s ease-in-out infinite;
+}
+
+.companion-hop {
+  animation: companionHop 620ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.companion-orbit-a {
+  animation: orbitSpinA 12s linear infinite;
+}
+
+.companion-orbit-b {
+  animation: orbitSpinB 16s linear infinite;
+}
+
+.companion-sparkle-1 {
+  animation: sparklePulse 2.8s ease-in-out infinite;
+}
+
+.companion-sparkle-2 {
+  animation: sparklePulse 3.4s ease-in-out 0.8s infinite;
+}
+
+.companion-heart-pop-1 {
+  animation: heartPop 900ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.companion-heart-pop-2 {
+  animation: heartPop 1050ms cubic-bezier(0.16, 1, 0.3, 1) 80ms forwards;
+}
+
+.companion-heart-pop-3 {
+  animation: heartPop 950ms cubic-bezier(0.16, 1, 0.3, 1) 140ms forwards;
+}
+
+/* Living 3D Floating Programmer Code Stream */
+@keyframes codeFloat3D {
+  0% {
+    opacity: 0;
+    transform: translate3d(-18px, 34px, var(--z-depth, 0px)) rotateX(var(--rot-x, 0deg)) rotateY(var(--rot-y, 0deg)) scale(0.92);
+  }
+  18% {
+    opacity: var(--max-op, 0.55);
+  }
+  50% {
+    opacity: var(--max-op, 0.55);
+    transform: translate3d(12px, -8px, calc(var(--z-depth, 0px) + 55px)) rotateX(calc(var(--rot-x, 0deg) * -0.5)) rotateY(calc(var(--rot-y, 0deg) * 1.15)) scale(1.04);
+  }
+  82% {
+    opacity: var(--max-op, 0.55);
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(-8px, -46px, var(--z-depth, 0px)) rotateX(var(--rot-x, 0deg)) rotateY(var(--rot-y, 0deg)) scale(0.95);
+  }
+}
+
+.code-float-3d {
+  animation-name: codeFloat3D;
+  animation-timing-function: ease-in-out;
+  animation-iteration-count: infinite;
+  will-change: transform, opacity;
+}
+
+/* Music player vinyl disc & equalizer bars */
+@keyframes vinylSpin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
+@keyframes eqPulse {
+  0%, 100% { transform: scaleY(0.28); }
+  50% { transform: scaleY(1); }
+}
+
+.eq-bar {
+  transform-origin: bottom;
+  animation: eqPulse 0.72s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .anim-page-next,
+  .anim-page-prev,
+  .anim-rise,
+  .card-lift,
+  .companion-float,
+  .companion-hop,
+  .companion-orbit-a,
+  .companion-orbit-b,
+  .companion-sparkle-1,
+  .companion-sparkle-2,
+  .code-float-3d,
+  .eq-bar {
+    animation: none !important;
+    transition: none !important;
+  }
+}
